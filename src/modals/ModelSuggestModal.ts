@@ -152,6 +152,8 @@ export class EffortSuggestModal extends FuzzySuggestModal<EffortChoiceItem> {
 	}
 }
 
+export type ExternalFileExecutionAction = 'open' | 'reveal' | 'cancel';
+
 export class ProcessExecutionNoticeModal extends Modal {
 	constructor(app: App, private onConfirm: () => void) {
 		super(app);
@@ -162,7 +164,7 @@ export class ProcessExecutionNoticeModal extends Modal {
 		contentEl.empty();
 		contentEl.addClass('agy-security-modal');
 
-		contentEl.createEl('h3', { text: 'Sidecar AI: Local CLI execution' });
+		contentEl.createEl('h3', { text: 'Sidecar AI: Local CLI execution & permissions' });
 
 		contentEl.createEl('p', {
 			text: 'Sidecar AI connects Obsidian directly to your locally installed AI CLI tools (Google Antigravity, GitHub Copilot, Pi Coding Agent, Claude Code, or OpenAI Codex) via child_process.spawn without remote API keys.'
@@ -176,10 +178,20 @@ export class ProcessExecutionNoticeModal extends Modal {
 			text: 'Commands are executed solely on your machine under your user account when sending prompts or querying models.'
 		});
 		list.createEl('li', {
+			text: 'Granting this permission also passes non-interactive tool/file/shell auto-approval flags (--dangerously-skip-permissions for antigravity and Claude Code, --allow-all-tools for GitHub Copilot) so the CLIs can run without interactive terminal prompts. You can revoke this anytime in settings.'
+		});
+		list.createEl('li', {
 			text: 'Clipboard access is strictly write-only for the code copy button.'
 		});
 
 		new Setting(contentEl)
+			.addButton((button) => {
+				button
+					.setButtonText('Cancel')
+					.onClick(() => {
+						this.close();
+					});
+			})
 			.addButton((button) => {
 				button
 					.setButtonText('Acknowledge and proceed')
@@ -194,5 +206,77 @@ export class ProcessExecutionNoticeModal extends Modal {
 	onClose(): void {
 		const { contentEl } = this;
 		contentEl.empty();
+	}
+}
+
+export class ExternalFileExecutionModal extends Modal {
+	private settled = false;
+
+	constructor(
+		app: App,
+		private targetPath: string,
+		private onDecision: (action: ExternalFileExecutionAction) => void
+	) {
+		super(app);
+	}
+
+	private resolveDecision(action: ExternalFileExecutionAction): void {
+		if (this.settled) {
+			return;
+		}
+		this.settled = true;
+		this.close();
+		this.onDecision(action);
+	}
+
+	onOpen(): void {
+		const { contentEl } = this;
+		contentEl.empty();
+		contentEl.addClass('agy-security-modal');
+
+		contentEl.createEl('h3', { text: 'External executable or script' });
+
+		contentEl.createEl('p', {
+			text: 'This link points to an external executable or script outside your vault. Opening it will launch it using your operating system\'s default handler, which may run code on your machine.'
+		});
+
+		contentEl.createEl('code', {
+			cls: 'agy-external-file-path',
+			text: this.targetPath
+		});
+
+		new Setting(contentEl)
+			.addButton((button) => {
+				button
+					.setButtonText('Reveal in folder')
+					.setCta()
+					.onClick(() => {
+						this.resolveDecision('reveal');
+					});
+			})
+			.addButton((button) => {
+				button
+					.setButtonText('Open anyway')
+					.setDestructive()
+					.onClick(() => {
+						this.resolveDecision('open');
+					});
+			})
+			.addButton((button) => {
+				button
+					.setButtonText('Cancel')
+					.onClick(() => {
+						this.resolveDecision('cancel');
+					});
+			});
+	}
+
+	onClose(): void {
+		const { contentEl } = this;
+		contentEl.empty();
+		if (!this.settled) {
+			this.settled = true;
+			this.onDecision('cancel');
+		}
 	}
 }

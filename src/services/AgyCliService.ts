@@ -1215,6 +1215,7 @@ export class AgyCliService {
 		options?: SendPromptOptions
 	): string[] {
 		const args: string[] = [];
+		const allowAutoApprove = Boolean(this.getSettings().hasAcceptedProcessExecutionDisclaimer);
 
 		if (providerId === 'pi') {
 			// Pi Coding Agent uses -p (print/non-interactive mode) and reads the prompt from stdin.
@@ -1242,7 +1243,9 @@ export class AgyCliService {
 			// Path A: Standalone execution; multi-turn history is provided by Obsidian via formatPromptWithHistory.
 			args.push('-p');
 			args.push('--output-format', 'text');
-			args.push('--dangerously-skip-permissions');
+			if (allowAutoApprove) {
+				args.push('--dangerously-skip-permissions');
+			}
 
 			if (config.selectedModel) {
 				args.push('--model', config.selectedModel);
@@ -1312,7 +1315,9 @@ export class AgyCliService {
 			if (providerId === 'copilot') {
 				// Copilot CLI flags
 				args.push('-s'); // Silent mode (only response)
-				args.push('--allow-all-tools'); // Allow tools non-interactively
+				if (allowAutoApprove) {
+					args.push('--allow-all-tools'); // Allow tools non-interactively
+				}
 				args.push('--output-format', 'text');
 
 				if (config.selectedModel && config.selectedModel !== 'auto') {
@@ -1323,7 +1328,9 @@ export class AgyCliService {
 			} else {
 				// Antigravity CLI flags
 				args.push('--output-format', 'text');
-				args.push('--dangerously-skip-permissions');
+				if (allowAutoApprove) {
+					args.push('--dangerously-skip-permissions');
+				}
 
 				if (config.selectedModel) {
 					const models = config.cachedModels && config.cachedModels.length > 0 ? config.cachedModels : ANTIGRAVITY_MODELS;
