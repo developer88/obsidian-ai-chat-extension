@@ -21,12 +21,11 @@ export {
 	CopilotProviderAdapter,
 	getCopilotPlanStatus,
 	getCopilotUserCachePath,
-	getLocalCopilotModels,
 	parseCopilotModels
 } from './copilot';
 export { PiProviderAdapter, parsePiModels } from './pi';
 export { ClaudeProviderAdapter } from './claude';
-export { CodexProviderAdapter } from './codex';
+export { CodexProviderAdapter, readCodexModelsCache } from './codex';
 
 export const PROVIDER_ADAPTERS: Record<AiProviderId, CliProviderAdapter> = {
 	antigravity: new AntigravityProviderAdapter(),

@@ -1,4 +1,4 @@
-import { existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import * as path from 'path';
 import { ANTIGRAVITY_MODELS, ModelDefinition, ProviderConfig } from '../types';
 import {
@@ -24,14 +24,14 @@ export function parseAntigravityModels(rawOutput: string): ModelDefinition[] {
 
 		if (!id) continue;
 
-		const effortMatch = id.match(/^(.*?)-(low|medium|high|max)$/i);
+		const effortMatch = id.match(/^(.*?)-(low|medium|high|xhigh|max)$/i);
 		if (effortMatch) {
 			const baseId = effortMatch[1];
 			const effortRaw = effortMatch[2].toLowerCase();
 			const effortTitle = effortRaw.charAt(0).toUpperCase() + effortRaw.slice(1);
 
 			if (!grouped.has(baseId)) {
-				const baseLabel = label.replace(/\s*\((low|medium|high|max)\)/i, '').trim();
+				const baseLabel = label.replace(/\s*\((low|medium|high|xhigh|max)\)/i, '').trim();
 				grouped.set(baseId, { label: baseLabel, efforts: [], map: {} });
 			}
 			const item = grouped.get(baseId)!;
@@ -115,9 +115,20 @@ export class AntigravityProviderAdapter implements CliProviderAdapter {
 			const home = ctx.getUserHomeDir();
 			const oauthPath = home ? path.join(home, '.gemini', 'oauth_creds.json') : '';
 			const googleAccountsPath = home ? path.join(home, '.gemini', 'google_accounts.json') : '';
-			const hasCredsFile = (oauthPath && existsSync(oauthPath)) || (googleAccountsPath && existsSync(googleAccountsPath));
+			const hasValidCredsFile = [oauthPath, googleAccountsPath].some((filePath) => {
+				if (!filePath || !existsSync(filePath)) return false;
+				try {
+					const raw = readFileSync(filePath, 'utf8').trim();
+					if (!raw) return false;
+					const parsed: unknown = JSON.parse(raw);
+					return parsed !== null && typeof parsed === 'object' && Object.keys(parsed).length > 0;
+				} catch (e) {
+					console.warn(`[Sidecar AI] Could not parse Antigravity auth file (${filePath}):`, e);
+					return false;
+				}
+			});
 
-			if (hasCredsFile) {
+			if (hasValidCredsFile) {
 				return { loggedIn: true };
 			}
 

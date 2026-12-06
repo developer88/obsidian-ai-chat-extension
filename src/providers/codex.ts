@@ -90,62 +90,14 @@ export class CodexProviderAdapter implements CliProviderAdapter {
 	}
 
 	async discoverModels(config: ProviderConfig, ctx: ProviderExecutionContext): Promise<ModelDiscoveryResult> {
-		let models: ModelDefinition[] = [];
 		const home = ctx.getUserHomeDir();
-
-		try {
-			const cachePath = home ? path.join(home, '.codex', 'models_cache.json') : '';
-			if (cachePath && existsSync(cachePath)) {
-				const cacheRaw = readFileSync(cachePath, 'utf8');
-				interface RawCodexCacheModel {
-					slug: string;
-					display_name?: string;
-					visibility?: string;
-					supported_in_api?: boolean;
-					default_reasoning_level?: string;
-					supported_reasoning_levels?: Array<{ effort?: string }>;
-				}
-				interface RawCodexCache {
-					models?: RawCodexCacheModel[];
-				}
-				const cacheData = JSON.parse(cacheRaw) as RawCodexCache;
-				if (Array.isArray(cacheData?.models)) {
-					const visible = cacheData.models.filter(m =>
-						(m.visibility === 'list' || (m.visibility !== 'hide' && m.visibility !== undefined)) && m.supported_in_api !== false
-					);
-					models = visible.map(m => {
-						const efforts: string[] = Array.isArray(m.supported_reasoning_levels)
-							? m.supported_reasoning_levels.map((r) => {
-								const eff = String(r.effort || '');
-								return eff.charAt(0).toUpperCase() + eff.slice(1);
-							})
-							: [];
-						const defaultEffortRaw = m.default_reasoning_level ? String(m.default_reasoning_level) : '';
-						const defaultEffort = defaultEffortRaw
-							? defaultEffortRaw.charAt(0).toUpperCase() + defaultEffortRaw.slice(1)
-							: (efforts[0] || undefined);
-						return {
-							id: m.slug,
-							label: m.display_name || m.slug,
-							efforts,
-							defaultEffort
-						};
-					});
-				}
-			}
-		} catch (e) {
-			console.warn('[Sidecar AI] Error reading Codex models_cache.json:', e);
-		}
-
-		if (models.length === 0) {
-			models = [...CODEX_DEFAULT_MODELS];
-		}
+		const { models, usedFallback, cacheError } = readCodexModelsCache(home);
 
 		try {
 			const configPath = home ? path.join(home, '.codex', 'config.toml') : '';
 			if (configPath && existsSync(configPath)) {
 				const content = readFileSync(configPath, 'utf8');
-				const modelMatch = content.match(/^\s*model\s*=\s*"([^"]+)"/m);
+				const modelMatch = content.match(/^\s*model\s*=\s*["']([^"'\r\n]+)["']/m);
 				if (modelMatch && modelMatch[1]) {
 					const configuredModel = modelMatch[1].trim();
 					const existingIdx = models.findIndex(m => m.id === configuredModel);
@@ -162,16 +114,16 @@ export class CodexProviderAdapter implements CliProviderAdapter {
 					}
 				}
 			}
-		} catch {
-			// Ignore config file reading error
+		} catch (e) {
+			console.warn('[Sidecar AI] Error reading Codex config.toml:', e);
 		}
 
 		const auth = await this.checkAuthStatus(config, ctx);
 		return {
 			success: true,
 			models,
-			isFallback: !auth.loggedIn,
-			error: auth.error
+			isFallback: usedFallback || !auth.loggedIn,
+			error: auth.error || cacheError
 		};
 	}
 
@@ -251,5 +203,91 @@ export class CodexProviderAdapter implements CliProviderAdapter {
 			return 'OpenAI Codex CLI is not signed in. Run "codex login" in your terminal to sign in.';
 		}
 		return null;
+	}
+}
+
+export function readCodexModelsCache(home: string): { models: ModelDefinition[]; usedFallback: boolean; cacheError?: string } {
+	const cachePath = home ? path.join(home, '.codex', 'models_cache.json') : '';
+	if (!cachePath || !existsSync(cachePath)) {
+		return { models: [...CODEX_DEFAULT_MODELS], usedFallback: true };
+	}
+
+	try {
+		const cacheRaw = readFileSync(cachePath, 'utf8');
+		interface RawCodexCacheModel {
+			slug?: unknown;
+			display_name?: unknown;
+			visibility?: unknown;
+			supported_in_api?: unknown;
+			default_reasoning_level?: unknown;
+			supported_reasoning_levels?: Array<{ effort?: unknown }>;
+		}
+		interface RawCodexCache {
+			models?: unknown;
+		}
+		const cacheData = JSON.parse(cacheRaw) as RawCodexCache;
+		if (!cacheData || typeof cacheData !== 'object' || !Array.isArray(cacheData.models)) {
+			console.warn('[Sidecar AI] Unexpected schema in Codex models_cache.json: missing models array.');
+			return {
+				models: [...CODEX_DEFAULT_MODELS],
+				usedFallback: true,
+				cacheError: 'Codex models cache has an unrecognized schema; using built-in default models.'
+			};
+		}
+
+		const rawModels = cacheData.models as RawCodexCacheModel[];
+		const visible = rawModels.filter((m): m is RawCodexCacheModel & { slug: string } =>
+			Boolean(m) &&
+			typeof m === 'object' &&
+			typeof m.slug === 'string' &&
+			m.slug.trim().length > 0 &&
+			(m.visibility === 'list' || (m.visibility !== 'hide' && m.visibility !== undefined)) &&
+			m.supported_in_api !== false
+		);
+
+		const models: ModelDefinition[] = visible.map(m => {
+			const slug = m.slug.trim();
+			const efforts: string[] = Array.isArray(m.supported_reasoning_levels)
+				? m.supported_reasoning_levels
+					.map((r) => (r && typeof r.effort === 'string' ? r.effort.trim() : ''))
+					.filter((eff): eff is string => eff.length > 0)
+					.map((eff) => eff.charAt(0).toUpperCase() + eff.slice(1))
+				: [];
+			const defaultEffortRaw = typeof m.default_reasoning_level === 'string' ? m.default_reasoning_level.trim() : '';
+			const defaultEffort = defaultEffortRaw
+				? defaultEffortRaw.charAt(0).toUpperCase() + defaultEffortRaw.slice(1)
+				: (efforts[0] || undefined);
+			const label = typeof m.display_name === 'string' && m.display_name.trim()
+				? m.display_name.trim()
+				: slug;
+			return {
+				id: slug,
+				label,
+				efforts,
+				defaultEffort
+			};
+		});
+
+		if (models.length === 0) {
+			const hasAnySlug = rawModels.some(m => Boolean(m) && typeof m === 'object' && typeof m.slug === 'string' && m.slug.trim().length > 0);
+			if (rawModels.length > 0 && !hasAnySlug) {
+				console.warn('[Sidecar AI] Codex models_cache.json contained no valid model entries.');
+				return {
+					models: [...CODEX_DEFAULT_MODELS],
+					usedFallback: true,
+					cacheError: 'Codex models cache contained no valid models; using built-in default models.'
+				};
+			}
+			return { models: [...CODEX_DEFAULT_MODELS], usedFallback: true };
+		}
+
+		return { models, usedFallback: false };
+	} catch (e) {
+		console.warn('[Sidecar AI] Error reading Codex models_cache.json:', e);
+		return {
+			models: [...CODEX_DEFAULT_MODELS],
+			usedFallback: true,
+			cacheError: 'Codex models cache is unreadable or invalid JSON; using built-in default models.'
+		};
 	}
 }

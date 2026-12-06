@@ -23,7 +23,6 @@ import {
 import {
 	getCopilotPlanStatus as getCopilotPlanStatusHelper,
 	getCopilotUserCachePath as getCopilotUserCachePathHelper,
-	getLocalCopilotModels as getLocalCopilotModelsHelper,
 	getProviderAdapter,
 	parseAntigravityModels as parseAntigravityModelsHelper,
 	parseCopilotModels as parseCopilotModelsHelper,
@@ -144,7 +143,8 @@ export class AgyCliService {
 		private getSettings: () => AiChatPluginSettings,
 		private saveSettings: (settings: AiChatPluginSettings) => Promise<void>,
 		private spawner: typeof spawn = spawn,
-		private onNotice?: (message: string) => void
+		private onNotice?: (message: string) => void,
+		private getHomeDir: () => string = getUserHomeDir
 	) {}
 
 	public getActiveProviderConfig(): ProviderConfig {
@@ -320,7 +320,8 @@ export class AgyCliService {
 			resolveExecution: (config, providerId, vaultPath) => this.resolveExecution(config, providerId, vaultPath),
 			toWslPath: (winPath) => this.toWslPath(winPath),
 			isVaultFileOrDirectory: (targetPath) => this.isVaultFileOrDirectory(targetPath),
-			getUserHomeDir: () => getUserHomeDir(),
+			getUserHomeDir: () => this.getHomeDir(),
+			useLocalAppDataEnv: this.getHomeDir === getUserHomeDir,
 			allowAutoApprove: Boolean(this.getSettings().hasAcceptedProcessExecutionDisclaimer)
 		};
 	}
@@ -346,7 +347,7 @@ export class AgyCliService {
 			return { command: 'wsl', prefixArgs };
 		}
 
-		const home = getUserHomeDir();
+		const home = this.getHomeDir();
 
 		if (process.platform === 'win32') {
 			let resolvedCmd = rawCmd;
@@ -638,15 +639,11 @@ export class AgyCliService {
 	}
 
 	public getCopilotUserCachePath(): string | null {
-		return getCopilotUserCachePathHelper(getUserHomeDir());
+		return getCopilotUserCachePathHelper(this.getHomeDir(), this.getHomeDir === getUserHomeDir);
 	}
 
 	public getCopilotPlanStatus(): { isFree: boolean } {
-		return getCopilotPlanStatusHelper(getUserHomeDir());
-	}
-
-	public async getLocalCopilotModels(): Promise<ModelDefinition[]> {
-		return getLocalCopilotModelsHelper();
+		return getCopilotPlanStatusHelper(this.getHomeDir(), this.getHomeDir === getUserHomeDir);
 	}
 
 	public parseCopilotModels(rawOutput: string, isFreePlan = false): ModelDefinition[] {

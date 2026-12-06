@@ -1,5 +1,4 @@
 import { existsSync, readFileSync } from 'fs';
-import * as http from 'http';
 import * as path from 'path';
 import { COPILOT_DEFAULT_MODELS, ModelDefinition, ProviderConfig } from '../types';
 import {
@@ -10,10 +9,10 @@ import {
 	SendPromptOptions
 } from './CliProviderAdapter';
 
-export function getCopilotUserCachePath(home: string): string | null {
+export function getCopilotUserCachePath(home: string, useLocalAppDataEnv = true): string | null {
 	const candidates: string[] = [];
 
-	if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+	if (useLocalAppDataEnv && process.platform === 'win32' && process.env.LOCALAPPDATA) {
 		candidates.push(path.join(process.env.LOCALAPPDATA, 'copilot', 'copilot-user-cache.json'));
 	}
 	if (home) {
@@ -28,9 +27,9 @@ export function getCopilotUserCachePath(home: string): string | null {
 	return null;
 }
 
-export function getCopilotPlanStatus(home: string): { isFree: boolean } {
+export function getCopilotPlanStatus(home: string, useLocalAppDataEnv = true): { isFree: boolean } {
 	try {
-		const cachePath = getCopilotUserCachePath(home);
+		const cachePath = getCopilotUserCachePath(home, useLocalAppDataEnv);
 		if (cachePath && existsSync(cachePath)) {
 			const raw = readFileSync(cachePath, 'utf8');
 			const cleaned = raw.replace(/^\s*\/\/.*$/gm, '');
@@ -50,66 +49,23 @@ export function getCopilotPlanStatus(home: string): { isFree: boolean } {
 			}
 			const data = JSON.parse(cleaned) as CopilotUserCacheFile;
 			const cacheMap = data?.copilotUserCache;
-			if (cacheMap && typeof cacheMap === 'object') {
-				for (const entry of Object.values(cacheMap)) {
-					const resp = entry?.response;
-					if (resp) {
-						if (resp.access_type_sku === 'free_limited_copilot' || resp.quota_snapshots?.premium_interactions?.has_quota === false) {
-							return { isFree: true };
-						}
+			if (!cacheMap || typeof cacheMap !== 'object' || Array.isArray(cacheMap)) {
+				console.warn('[Sidecar AI] Unexpected schema in copilot-user-cache.json; assuming standard Copilot plan.');
+				return { isFree: false };
+			}
+			for (const entry of Object.values(cacheMap)) {
+				const resp = entry?.response;
+				if (resp && typeof resp === 'object') {
+					if (resp.access_type_sku === 'free_limited_copilot' || resp.quota_snapshots?.premium_interactions?.has_quota === false) {
+						return { isFree: true };
 					}
 				}
 			}
 		}
-	} catch {
-		// ignore error
+	} catch (e) {
+		console.warn('[Sidecar AI] Error reading copilot-user-cache.json:', e);
 	}
 	return { isFree: false };
-}
-
-export function getLocalCopilotModels(): Promise<ModelDefinition[]> {
-	return new Promise((resolve) => {
-		try {
-			const req = http.get('http://127.0.0.1:11434/api/tags', { timeout: 600 }, (res) => {
-				if (res.statusCode !== 200) {
-					resolve([]);
-					return;
-				}
-				let body = '';
-				res.on('data', (chunk: Buffer | string) => { body += chunk.toString(); });
-				res.on('end', () => {
-					try {
-						interface OllamaTagsResponse {
-							models?: Array<{ name?: string }>;
-						}
-						const data = JSON.parse(body) as OllamaTagsResponse;
-						if (Array.isArray(data?.models)) {
-							const models: ModelDefinition[] = data.models
-								.map(m => m.name?.trim())
-								.filter((n): n is string => Boolean(n))
-								.map(name => ({
-									id: name,
-									label: `${name} (Local)`,
-									efforts: []
-								}));
-							resolve(models);
-							return;
-						}
-					} catch {
-						// ignore
-					}
-					resolve([]);
-				});
-			});
-			req.on('error', () => resolve([]));
-			req.on('timeout', () => {
-				req.destroy();
-				resolve([]);
-			});
-		} catch {
-			resolve([]);
-		}
-	});
 }
 
 export function parseCopilotModels(rawOutput: string, isFreePlan = false): ModelDefinition[] {
@@ -188,7 +144,7 @@ export class CopilotProviderAdapter implements CliProviderAdapter {
 	}
 
 	getDefaultModels(ctx: ProviderExecutionContext): ModelDefinition[] {
-		return getCopilotPlanStatus(ctx.getUserHomeDir()).isFree
+		return getCopilotPlanStatus(ctx.getUserHomeDir(), ctx.useLocalAppDataEnv ?? true).isFree
 			? [{ id: 'auto', label: 'Copilot Fusion (Auto - Recommended)', efforts: [] }]
 			: COPILOT_DEFAULT_MODELS;
 	}
@@ -201,17 +157,10 @@ export class CopilotProviderAdapter implements CliProviderAdapter {
 		models: ModelDefinition[],
 		ctx: ProviderExecutionContext
 	): Promise<ModelDefinition[]> {
-		const planStatus = getCopilotPlanStatus(ctx.getUserHomeDir());
-		const baseModels = planStatus.isFree
+		const planStatus = getCopilotPlanStatus(ctx.getUserHomeDir(), ctx.useLocalAppDataEnv ?? true);
+		return planStatus.isFree
 			? [{ id: 'auto', label: 'Copilot Fusion (Auto - Recommended)', efforts: [] }]
 			: [...models];
-		const localModels = await getLocalCopilotModels();
-		for (const lm of localModels) {
-			if (!baseModels.some(m => m.id === lm.id)) {
-				baseModels.push(lm);
-			}
-		}
-		return baseModels;
 	}
 
 	buildPromptArgs(
