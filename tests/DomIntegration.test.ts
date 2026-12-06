@@ -353,6 +353,60 @@ describe('AntigravityChatView - Real DOM Integration', () => {
 			await view.onClose();
 		}
 	});
+
+	test('omits session ID badge and forwards full chat history when switching providers mid-chat', async () => {
+		const spawnedArgs: string[][] = [];
+		let currentProc: MockChildProcess | null = null;
+		const { rootEl, view, settings } = await createMountedView({
+			spawner: (_cmd, args) => {
+				spawnedArgs.push([...args]);
+				currentProc = new MockChildProcess();
+				return currentProc;
+			}
+		});
+
+		try {
+			// Header must not render any session ID badge under Path A
+			assert.equal(rootEl.querySelector('.agy-session-badge'), null);
+
+			const textarea = rootEl.querySelector<HTMLTextAreaElement>('textarea.agy-textarea')!;
+			const sendBtn = rootEl.querySelector<HTMLButtonElement>('button.agy-submit-btn')!;
+
+			// Turn 1 with antigravity
+			textarea.value = 'First turn message';
+			textarea.dispatchEvent(new ctx.dom.window.Event('input'));
+			sendBtn.click();
+
+			currentProc!.stdout.emit('data', Buffer.from('conversation: agy-sess-999\nFirst turn reply'));
+			currentProc!.emit('close', 0, null);
+			await new Promise((r) => setTimeout(r, 20));
+
+			assert.equal(rootEl.querySelector('.agy-session-badge'), null);
+			assert.equal('conversationId' in settings.providers.antigravity, false);
+
+			// Switch provider to copilot mid-conversation
+			settings.providers.copilot.enabled = true;
+			settings.activeProvider = 'copilot';
+			view.updateModelSelectionFromSettings();
+
+			// Turn 2 with copilot should send full Path A history including Turn 1
+			textarea.value = 'Second turn follow-up';
+			textarea.dispatchEvent(new ctx.dom.window.Event('input'));
+			sendBtn.click();
+
+			currentProc!.stdout.emit('data', Buffer.from('Second turn reply'));
+			currentProc!.emit('close', 0, null);
+			await new Promise((r) => setTimeout(r, 20));
+
+			assert.equal(spawnedArgs.length, 2);
+			const secondPromptArg = spawnedArgs[1][1];
+			assert.ok(secondPromptArg.includes('First turn message'));
+			assert.ok(secondPromptArg.includes('First turn reply'));
+			assert.ok(secondPromptArg.includes('Second turn follow-up'));
+		} finally {
+			await view.onClose();
+		}
+	});
 });
 
 describe('AntigravitySettingTab - Real DOM Integration', () => {

@@ -192,7 +192,6 @@ export default class AntigravityPlugin extends Plugin {
 			cachedModels?: ModelDefinition[];
 			extraCliFlags?: string;
 			defaultMode?: string;
-			conversationId?: string | null;
 		}
 
 		const rawData = (await this.loadData()) as (Partial<AiChatPluginSettings> & LegacySettingsMigration) | null;
@@ -258,8 +257,11 @@ export default class AntigravityPlugin extends Plugin {
 		if (rawData?.defaultMode && this.settings.providers.antigravity) {
 			this.settings.providers.antigravity.defaultMode = rawData.defaultMode;
 		}
-		if (rawData?.conversationId && this.settings.providers.antigravity) {
-			this.settings.providers.antigravity.conversationId = rawData.conversationId;
+
+		// Strip any legacy conversationId fields persisted before Path A
+		delete (this.settings as unknown as Record<string, unknown>).conversationId;
+		for (const provKey of Object.keys(this.settings.providers) as AiProviderId[]) {
+			delete (this.settings.providers[provKey] as unknown as Record<string, unknown>).conversationId;
 		}
 
 		// Ensure at least one provider is enabled for existing/migrated users
