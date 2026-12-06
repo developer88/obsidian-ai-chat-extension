@@ -21,14 +21,15 @@ import {
 	isDictationEnabled,
 	resolveDictationMode
 } from '../services/DictationService';
-import { ProcessExecutionNoticeModal } from '../modals/ModelSuggestModal';
+import { ProcessExecutionNoticeModal, ExternalFileExecutionModal } from '../modals/ModelSuggestModal';
 import {
 	isFileUrl,
 	parseFileUrl,
 	linkifyFileUrls,
 	openFileUrl,
 	revealFileInFolder,
-	decorateFileLinks
+	decorateFileLinks,
+	ExternalFileExecutionDecision
 } from '../utils/FileLinkHelper';
 
 export const ANTIGRAVITY_CHAT_VIEW_TYPE = 'antigravity-chat-view';
@@ -49,7 +50,6 @@ export class AntigravityChatView extends ItemView {
 	private modelTriggerBtn!: HTMLElement;
 	private modelTriggerLabel!: HTMLElement;
 	private refreshModelsBtn!: HTMLElement;
-	private customProviderBadge!: HTMLElement;
 	private static readonly STREAM_RENDER_THROTTLE_MS = 80;
 	private renderSeqMap = new WeakMap<HTMLElement, number>();
 	private streamRenderTimer: number | null = null;
@@ -205,13 +205,6 @@ export class AntigravityChatView extends ItemView {
 		});
 		setIcon(this.refreshModelsBtn, 'refresh-cw');
 		this.refreshModelsBtn.addEventListener('click', () => { void this.refreshAvailableModels(true); });
-
-		// Custom Provider Badge (shown instead of model dropdown when custom provider is active)
-		this.customProviderBadge = modelGroup.createDiv({
-			cls: 'agy-custom-provider-badge',
-			text: 'Custom CLI'
-		});
-		this.customProviderBadge.setCssStyles({ display: 'none' });
 	}
 
 	public hasSelectedModel(): boolean {
@@ -220,9 +213,6 @@ export class AntigravityChatView extends ItemView {
 		const provConfig = settings.providers?.[provId];
 		if (!provConfig || !provConfig.enabled) {
 			return false;
-		}
-		if (provId === 'custom') {
-			return Boolean((provConfig.cliCommand && provConfig.cliCommand.trim().length > 0) || (provConfig.selectedModel && provConfig.selectedModel.trim().length > 0));
 		}
 		return Boolean(provConfig.selectedModel && provConfig.selectedModel.trim().length > 0);
 	}
@@ -243,20 +233,6 @@ export class AntigravityChatView extends ItemView {
 		const provId = settings.activeProvider || 'antigravity';
 		const provConfig = settings.providers?.[provId];
 
-		if (provId === 'custom') {
-			if (this.modelTriggerBtn) this.modelTriggerBtn.setCssStyles({ display: 'none' });
-			if (this.refreshModelsBtn) this.refreshModelsBtn.setCssStyles({ display: 'none' });
-			if (this.customProviderBadge) {
-				const cmd = provConfig?.cliCommand || 'super-ai';
-				this.customProviderBadge.setText(`Custom CLI (${cmd})`);
-				this.customProviderBadge.setCssStyles({ display: 'inline-flex' });
-			}
-			return;
-		}
-
-		if (this.customProviderBadge) {
-			this.customProviderBadge.setCssStyles({ display: 'none' });
-		}
 		if (this.modelTriggerBtn) {
 			this.modelTriggerBtn.setCssStyles({ display: '' });
 		}
@@ -351,7 +327,8 @@ export class AntigravityChatView extends ItemView {
 				activeFilePath: this.currentActiveContext?.fullPath,
 				contextPath: this.resolveContextTarget()?.fullPath,
 				openInNewLeaf,
-				notify: (msg) => new Notice(msg)
+				notify: (msg) => new Notice(msg),
+				confirmExternalExecution: (targetPath) => this.confirmExternalFileExecution(targetPath)
 			});
 		};
 
@@ -697,8 +674,8 @@ export class AntigravityChatView extends ItemView {
 		}
 
 		const models = provConfig.cachedModels || [];
-		const currentModelId = provConfig.selectedModel?.trim() || (provId === 'custom' ? (provConfig.cliCommand || '') : '');
-		if (!currentModelId && provId !== 'custom') {
+		const currentModelId = provConfig.selectedModel?.trim() || '';
+		if (!currentModelId) {
 			this.promptSelectModelOrOpenSettings();
 			return;
 		}
@@ -774,11 +751,11 @@ export class AntigravityChatView extends ItemView {
 		this.appendMessage(userMsg);
 
 		// Provider and model info for this response
-		const provName = PROVIDER_METADATA[provId]?.name || (provId === 'copilot' ? 'GitHub Copilot' : (provId === 'pi' ? 'Pi Coding Agent' : (provId === 'claude' ? 'Claude Code' : (provId === 'codex' ? 'OpenAI Codex' : (provId === 'custom' ? 'Custom CLI' : 'Google Antigravity')))));
+		const provName = PROVIDER_METADATA[provId]?.name || (provId === 'copilot' ? 'GitHub Copilot' : (provId === 'pi' ? 'Pi Coding Agent' : (provId === 'claude' ? 'Claude Code' : (provId === 'codex' ? 'OpenAI Codex' : 'Google Antigravity'))));
 
 		const modelDef = models.find(m => m.id === currentModelId || currentModelId.startsWith(m.id));
-		const currentModelLabel = provId === 'custom' ? (provConfig?.cliCommand || 'Custom CLI') : (modelDef ? modelDef.label : currentModelId);
-		const currentEffort = (provId !== 'custom' && modelDef && modelDef.efforts && modelDef.efforts.length > 1)
+		const currentModelLabel = modelDef ? modelDef.label : currentModelId;
+		const currentEffort = (modelDef && modelDef.efforts && modelDef.efforts.length > 1)
 			? (provConfig?.modelEfforts?.[currentModelId] || modelDef.defaultEffort || 'Medium')
 			: undefined;
 
@@ -1127,6 +1104,12 @@ export class AntigravityChatView extends ItemView {
 		});
 	}
 
+	private confirmExternalFileExecution(targetPath: string): Promise<ExternalFileExecutionDecision> {
+		return new Promise((resolve) => {
+			new ExternalFileExecutionModal(this.app, targetPath, resolve).open();
+		});
+	}
+
 	private setupMessagesContextMenu(): void {
 		this.messagesContainerEl.addEventListener('contextmenu', (e: MouseEvent) => {
 			const target = e.target as HTMLElement | null;
@@ -1145,7 +1128,8 @@ export class AntigravityChatView extends ItemView {
 									activeFilePath: this.currentActiveContext?.fullPath,
 									contextPath: this.resolveContextTarget()?.fullPath,
 									openInNewLeaf: false,
-									notify: (msg) => new Notice(msg)
+									notify: (msg) => new Notice(msg),
+									confirmExternalExecution: (targetPath) => this.confirmExternalFileExecution(targetPath)
 								});
 							});
 					});
@@ -1157,7 +1141,8 @@ export class AntigravityChatView extends ItemView {
 									activeFilePath: this.currentActiveContext?.fullPath,
 									contextPath: this.resolveContextTarget()?.fullPath,
 									openInNewLeaf: true,
-									notify: (msg) => new Notice(msg)
+									notify: (msg) => new Notice(msg),
+									confirmExternalExecution: (targetPath) => this.confirmExternalFileExecution(targetPath)
 								});
 							});
 					});

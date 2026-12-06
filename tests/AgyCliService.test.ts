@@ -1,5 +1,6 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'events';
 import * as path from 'path';
 import { AgyCliService, formatPromptWithHistory, HistoryTurn, getUserHomeDir } from '../src/services/AgyCliService';
 import {
@@ -10,7 +11,10 @@ import {
 	COPILOT_DEFAULT_MODELS
 } from '../src/types';
 
-function createMockService(initialSettings: Partial<AiChatPluginSettings> = {}) {
+function createMockService(
+	initialSettings: Partial<AiChatPluginSettings> = {},
+	spawner?: ConstructorParameters<typeof AgyCliService>[3]
+) {
 	const currentSettings: AiChatPluginSettings = {
 		...DEFAULT_SETTINGS,
 		...initialSettings,
@@ -20,7 +24,6 @@ function createMockService(initialSettings: Partial<AiChatPluginSettings> = {}) 
 			pi: { ...DEFAULT_SETTINGS.providers.pi },
 			claude: { ...DEFAULT_SETTINGS.providers.claude },
 			codex: { ...DEFAULT_SETTINGS.providers.codex },
-			custom: { ...DEFAULT_SETTINGS.providers.custom },
 			...(initialSettings.providers || {})
 		}
 	};
@@ -38,7 +41,8 @@ function createMockService(initialSettings: Partial<AiChatPluginSettings> = {}) 
 		() => currentSettings,
 		async (newSettings) => {
 			Object.assign(currentSettings, newSettings);
-		}
+		},
+		spawner
 	);
 
 	return { service, currentSettings };
@@ -74,6 +78,13 @@ describe('AgyCliService - Path & Command Sanitization', () => {
 		assert.equal(AgyCliService.sanitizeCliCommand('$(whoami)', 'copilot'), 'copilot');
 		assert.equal(AgyCliService.sanitizeCliCommand('pi > outfile', 'pi'), 'pi');
 		assert.equal(AgyCliService.sanitizeCliCommand('pi < input', 'pi'), 'pi');
+		assert.equal(AgyCliService.sanitizeCliCommand('pi\nwhoami', 'pi'), 'pi');
+		assert.equal(AgyCliService.sanitizeCliCommand('pi\r\ncalc', 'pi'), 'pi');
+		assert.equal(AgyCliService.sanitizeCliCommand('pi ^& calc', 'pi'), 'pi');
+		assert.equal(AgyCliService.sanitizeCliCommand('pi %COMSPEC%', 'pi'), 'pi');
+		assert.equal(AgyCliService.sanitizeCliCommand('(pi)', 'pi'), 'pi');
+		assert.equal(AgyCliService.sanitizeCliCommand('"pi"', 'pi'), 'pi');
+		assert.equal(AgyCliService.sanitizeCliCommand("'pi'", 'pi'), 'pi');
 	});
 
 	test('getSpawnEnvironment includes standard binaries and custom flags', () => {
@@ -109,13 +120,16 @@ describe('AgyCliService - Path & Command Sanitization', () => {
 			assert.ok(linuxEnv.PATH?.includes('/home/user/bin'));
 
 			Object.defineProperty(process, 'platform', { value: 'win32' });
-			process.env.PATH = 'C:\\Windows\\system32;C:\\Windows';
+			delete process.env.PATH;
+			process.env.Path = 'C:\\Windows\\system32;C:\\Windows';
 			const winEnv = AgyCliService.getSpawnEnvironment();
 			const expectedPiWinPath = path.win32.join(getUserHomeDir(), '.pi', 'agent', 'bin');
+			assert.equal('Path' in winEnv, false, 'Windows Path key should be normalized to PATH');
 			assert.ok(winEnv.PATH?.includes(expectedPiWinPath));
 			assert.ok(winEnv.PATH?.includes('C:\\Windows\\system32'));
 		} finally {
 			Object.defineProperty(process, 'platform', { value: originalPlatform });
+			delete process.env.Path;
 			process.env.PATH = originalPath;
 		}
 	});
@@ -314,7 +328,6 @@ Unavailable models
 		assert.deepEqual(parserService.getModelDiscoveryArgs('antigravity'), ['models']);
 		assert.deepEqual(parserService.getModelDiscoveryArgs('claude'), []);
 		assert.deepEqual(parserService.getModelDiscoveryArgs('codex'), []);
-		assert.deepEqual(parserService.getModelDiscoveryArgs('custom'), []);
 	});
 });
 
@@ -332,15 +345,23 @@ describe('AgyCliService - resolveExecution', () => {
 	const { service } = createMockService();
 	const resolverService = service as any;
 
-	test('resolves command for WSL with distro and vault cd prefix', () => {
-		const config = {
+	test('resolves command for WSL with default or configured distro and vault cd prefix', () => {
+		const defaultDistroConfig = {
 			...DEFAULT_SETTINGS.providers.antigravity,
 			useWsl: true,
 			cliCommand: 'agy'
 		};
-		const resolved = resolverService.resolveExecution(config, 'antigravity', 'C:\\Users\\test\\vault');
-		assert.equal(resolved.command, 'wsl');
-		assert.deepEqual(resolved.prefixArgs, ['-d', 'Ubuntu', '--cd', '/mnt/c/Users/test/vault', '--', 'agy']);
+		const defaultResolved = resolverService.resolveExecution(defaultDistroConfig, 'antigravity', 'C:\\Users\\test\\vault');
+		assert.equal(defaultResolved.command, 'wsl');
+		assert.deepEqual(defaultResolved.prefixArgs, ['--cd', '/mnt/c/Users/test/vault', '--', 'agy']);
+
+		const customDistroConfig = {
+			...defaultDistroConfig,
+			wslDistro: 'Ubuntu-24.04'
+		};
+		const customResolved = resolverService.resolveExecution(customDistroConfig, 'antigravity', 'C:\\Users\\test\\vault');
+		assert.equal(customResolved.command, 'wsl');
+		assert.deepEqual(customResolved.prefixArgs, ['-d', 'Ubuntu-24.04', '--cd', '/mnt/c/Users/test/vault', '--', 'agy']);
 	});
 
 	test('resolves command for Windows cmd wrappers or standard executables', () => {
@@ -379,12 +400,6 @@ describe('AgyCliService - resolveExecution', () => {
 			assert.equal(codexResolved.command, 'cmd.exe');
 			assert.equal(codexResolved.prefixArgs[0], '/c');
 			assert.ok(codexResolved.prefixArgs[1].endsWith('codex') || codexResolved.prefixArgs[1].endsWith('codex.cmd'));
-
-			// custom agent (e.g. super-ai) on win32 defaults to cmd.exe /c super-ai
-			const customConfig = { ...DEFAULT_SETTINGS.providers.custom, cliCommand: 'super-ai' };
-			const customResolved = resolverService.resolveExecution(customConfig, 'custom');
-			assert.equal(customResolved.command, 'cmd.exe');
-			assert.deepEqual(customResolved.prefixArgs, ['/c', 'super-ai']);
 		} finally {
 			Object.defineProperty(process, 'platform', { value: originalPlatform });
 		}
@@ -427,12 +442,6 @@ describe('AgyCliService - resolveExecution', () => {
 			assert.equal(codexUnixResolved.command, 'codex');
 			assert.deepEqual(codexUnixResolved.prefixArgs, []);
 
-			// Custom CLI runs binary directly without cmd.exe
-			const customConfig = { ...DEFAULT_SETTINGS.providers.custom, cliCommand: 'super-ai', useWsl: false };
-			const customResolved = resolverService.resolveExecution(customConfig, 'custom');
-			assert.equal(customResolved.command, 'super-ai');
-			assert.deepEqual(customResolved.prefixArgs, []);
-
 			// Absolute Unix paths (e.g. /usr/local/bin or /opt/homebrew/bin)
 			const homebrewConfig = { ...DEFAULT_SETTINGS.providers.antigravity, cliCommand: '/opt/homebrew/bin/agy', useWsl: false };
 			const homebrewResolved = resolverService.resolveExecution(homebrewConfig, 'antigravity');
@@ -442,42 +451,6 @@ describe('AgyCliService - resolveExecution', () => {
 			Object.defineProperty(process, 'platform', { value: originalPlatform });
 			process.env.HOME = originalHome;
 		}
-	});
-
-	test('custom provider returns empty model discovery without error', async () => {
-		const { service } = createMockService({ activeProvider: 'custom' });
-		const res = await service.fetchAvailableModels('custom');
-		assert.equal(res.success, true);
-		assert.deepEqual(res.models, []);
-		assert.equal(res.isFallback, false);
-	});
-});
-
-describe('AgyCliService - buildCustomCliArgs', () => {
-	test('formats default template "tell {prompt}" into arguments', () => {
-		const args = AgyCliService.buildCustomCliArgs('tell {prompt}', 'Hello world');
-		assert.deepEqual(args, ['tell', 'Hello world']);
-	});
-
-	test('formats prompt when {prompt} is standalone or embedded', () => {
-		const args1 = AgyCliService.buildCustomCliArgs('{prompt}', 'Test prompt');
-		assert.deepEqual(args1, ['Test prompt']);
-
-		const args2 = AgyCliService.buildCustomCliArgs('run --query={prompt}', 'Search query');
-		assert.deepEqual(args2, ['run', '--query=Search query']);
-	});
-
-	test('appends prompt when template omits {prompt}', () => {
-		const args = AgyCliService.buildCustomCliArgs('ask', 'Hello');
-		assert.deepEqual(args, ['ask', 'Hello']);
-	});
-
-	test('falls back to "tell {prompt}" when template is undefined or blank', () => {
-		const args1 = AgyCliService.buildCustomCliArgs(undefined, 'Draft text');
-		assert.deepEqual(args1, ['tell', 'Draft text']);
-
-		const args2 = AgyCliService.buildCustomCliArgs('   ', 'Draft text');
-		assert.deepEqual(args2, ['tell', 'Draft text']);
 	});
 });
 
@@ -610,56 +583,70 @@ describe('AgyCliService - buildPromptArgs', () => {
 		assert.ok(!args.includes('@/nonexistent/file.md'));
 	});
 
-	test('copilot passes -p with prompt string, -s, --allow-all-tools, and --output-format text', () => {
+	test('copilot omits --allow-all-tools by default and includes it when disclaimer permission is accepted', () => {
 		const copilotConfig = {
 			...DEFAULT_SETTINGS.providers.copilot,
 			selectedModel: 'auto'
 		};
-		const args = service.buildPromptArgs('copilot', copilotConfig, 'Summarize this');
-		assert.equal(args[0], '-p');
-		assert.equal(args[1], 'Summarize this');
-		assert.ok(args.includes('-s'));
-		assert.ok(args.includes('--allow-all-tools'));
-		assert.ok(args.includes('--output-format'));
-		assert.ok(args.includes('--model'));
-		assert.ok(args.includes('auto'));
+		const defaultArgs = service.buildPromptArgs('copilot', copilotConfig, 'Summarize this');
+		assert.equal(defaultArgs[0], '-p');
+		assert.equal(defaultArgs[1], 'Summarize this');
+		assert.ok(defaultArgs.includes('-s'));
+		assert.ok(!defaultArgs.includes('--allow-all-tools'));
+		assert.ok(defaultArgs.includes('--output-format'));
+		assert.ok(defaultArgs.includes('--model'));
+		assert.ok(defaultArgs.includes('auto'));
+
+		const { service: consentedService } = createMockService({ hasAcceptedProcessExecutionDisclaimer: true });
+		const consentedArgs = consentedService.buildPromptArgs('copilot', copilotConfig, 'Summarize this');
+		assert.ok(consentedArgs.includes('--allow-all-tools'));
 	});
 
-	test('antigravity passes -p with prompt string, --output-format text, and --dangerously-skip-permissions', () => {
+	test('antigravity omits --dangerously-skip-permissions by default and includes it when disclaimer permission is accepted', () => {
 		const agyConfig = {
 			...DEFAULT_SETTINGS.providers.antigravity,
 			selectedModel: 'gemini-3.8-flash'
 		};
-		const args = service.buildPromptArgs('antigravity', agyConfig, 'Summarize this');
-		assert.equal(args[0], '-p');
-		assert.equal(args[1], 'Summarize this');
-		assert.ok(args.includes('--output-format'));
-		assert.ok(args.includes('--dangerously-skip-permissions'));
-		assert.ok(args.includes('--model'));
+		const defaultArgs = service.buildPromptArgs('antigravity', agyConfig, 'Summarize this');
+		assert.equal(defaultArgs[0], '-p');
+		assert.equal(defaultArgs[1], 'Summarize this');
+		assert.ok(defaultArgs.includes('--output-format'));
+		assert.ok(!defaultArgs.includes('--dangerously-skip-permissions'));
+		assert.ok(defaultArgs.includes('--model'));
+
+		const { service: consentedService } = createMockService({ hasAcceptedProcessExecutionDisclaimer: true });
+		const consentedArgs = consentedService.buildPromptArgs('antigravity', agyConfig, 'Summarize this');
+		assert.ok(consentedArgs.includes('--dangerously-skip-permissions'));
 	});
 
-	test('claude passes -p, --output-format text, --dangerously-skip-permissions, and effort', () => {
+	test('claude omits --dangerously-skip-permissions by default and includes it when disclaimer permission is accepted', () => {
 		const claudeConfig = {
 			...DEFAULT_SETTINGS.providers.claude,
 			selectedModel: 'claude-3-7-sonnet',
 			modelEfforts: { 'claude-3-7-sonnet': 'High' }
 		};
 		const pkgPath = path.resolve('package.json');
-		const args = service.buildPromptArgs('claude', claudeConfig, 'Explain quantum computing', {
+		const defaultArgs = service.buildPromptArgs('claude', claudeConfig, 'Explain quantum computing', {
 			attachedFiles: [pkgPath]
 		});
-		assert.equal(args[0], '-p');
-		assert.ok(args.includes('--output-format'));
-		assert.ok(args.includes('text'));
-		assert.ok(args.includes('--dangerously-skip-permissions'));
-		assert.ok(args.includes('--model'));
-		assert.ok(args.includes('claude-3-7-sonnet'));
-		assert.ok(args.includes('--effort'));
-		assert.ok(args.includes('high'));
+		assert.equal(defaultArgs[0], '-p');
+		assert.ok(defaultArgs.includes('--output-format'));
+		assert.ok(defaultArgs.includes('text'));
+		assert.ok(!defaultArgs.includes('--dangerously-skip-permissions'));
+		assert.ok(defaultArgs.includes('--model'));
+		assert.ok(defaultArgs.includes('claude-3-7-sonnet'));
+		assert.ok(defaultArgs.includes('--effort'));
+		assert.ok(defaultArgs.includes('high'));
 		// Path A: Standalone execution without resume
-		assert.ok(!args.includes('--resume'));
-		assert.ok(args.includes('--add-dir'));
-		assert.ok(args.includes(path.dirname(pkgPath)));
+		assert.ok(!defaultArgs.includes('--resume'));
+		assert.ok(defaultArgs.includes('--add-dir'));
+		assert.ok(defaultArgs.includes(path.dirname(pkgPath)));
+
+		const { service: consentedService } = createMockService({ hasAcceptedProcessExecutionDisclaimer: true });
+		const consentedArgs = consentedService.buildPromptArgs('claude', claudeConfig, 'Explain quantum computing', {
+			attachedFiles: [pkgPath]
+		});
+		assert.ok(consentedArgs.includes('--dangerously-skip-permissions'));
 	});
 
 	test('codex passes exec, --skip-git-repo-check, --json, model reasoning effort, and stdin -', () => {
@@ -754,6 +741,71 @@ describe('AgyCliService - Multi-Provider Model Cache & Parallel Refresh', () => 
 		assert.ok(results.claude.models.length > 0);
 	});
 });
+
+describe('AgyCliService - Argument Tokenization, Validation & cmd.exe Escaping', () => {
+	test('buildPromptArgs tokenizes quoted extraCliFlags and rejects dangerous metacharacters', () => {
+		const { service, currentSettings } = createMockService();
+
+		const validArgs = service.buildPromptArgs('antigravity', {
+			...currentSettings.providers.antigravity,
+			defaultMode: 'plan',
+			extraCliFlags: '--system-prompt "Be concise and clear" --add-dir "C:\\Program Files (x86)\\vault"'
+		}, 'Hello');
+
+		assert.ok(validArgs.includes('--mode=plan'));
+		assert.ok(validArgs.includes('--system-prompt'));
+		assert.ok(validArgs.includes('Be concise and clear'));
+		assert.ok(validArgs.includes('--add-dir'));
+		assert.ok(validArgs.includes('C:\\Program Files (x86)\\vault'));
+
+		const invalidArgs = service.buildPromptArgs('antigravity', {
+			...currentSettings.providers.antigravity,
+			defaultMode: 'plan & calc',
+			extraCliFlags: '--verbose && whoami'
+		}, 'Hello');
+
+		assert.ok(!invalidArgs.some(a => a.startsWith('--mode=')), 'Invalid defaultMode should be ignored');
+		assert.ok(!invalidArgs.includes('whoami'), 'Invalid extraCliFlags should be ignored');
+		assert.ok(!invalidArgs.includes('&&'), 'Invalid extraCliFlags should be ignored');
+	});
+
+	test('sendPrompt escapes bare cmd.exe metacharacters when invoking cmd.exe on Windows', async () => {
+		const originalPlatform = process.platform;
+		let capturedCommand = '';
+		let capturedArgs: string[] = [];
+
+		const mockSpawner = ((command: string, args: string[]) => {
+			capturedCommand = command;
+			capturedArgs = args;
+			const proc = new EventEmitter() as any;
+			proc.stdin = { write: () => {}, end: () => {}, on: () => {} };
+			proc.stdout = new EventEmitter();
+			proc.stderr = new EventEmitter();
+			proc.killed = false;
+			setImmediate(() => proc.emit('close', 0));
+			return proc;
+		}) as any;
+
+		try {
+			Object.defineProperty(process, 'platform', { value: 'win32' });
+			const { service, currentSettings } = createMockService({}, mockSpawner);
+			currentSettings.activeProvider = 'copilot';
+			currentSettings.providers.copilot.enabled = true;
+			currentSettings.providers.copilot.cliCommand = 'my-copilot.cmd';
+
+			await service.sendPrompt('foo&calc', { onChunk: () => {}, onComplete: () => {}, onError: () => {} });
+
+			assert.equal(capturedCommand, 'cmd.exe');
+			assert.equal(capturedArgs[0], '/c');
+			assert.equal(capturedArgs[1], 'my-copilot.cmd');
+			assert.equal(capturedArgs[2], '-p');
+			assert.equal(capturedArgs[3], 'foo^&calc');
+		} finally {
+			Object.defineProperty(process, 'platform', { value: originalPlatform });
+		}
+	});
+});
+
 
 
 

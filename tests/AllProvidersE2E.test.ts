@@ -204,7 +204,10 @@ Unavailable models
 		});
 
 		test('E2E: sendPrompt builds copilot flags and handles session resumption', () => {
-			const { service, settings } = createService({ activeProvider: 'copilot' });
+			const { service, settings } = createService({
+				activeProvider: 'copilot',
+				hasAcceptedProcessExecutionDisclaimer: true
+			});
 			const copilotConfig = {
 				...settings.providers.copilot,
 				selectedModel: 'auto'
@@ -359,7 +362,10 @@ ollama           qwen2.5-coder:1.5b                 4096      2048       no
 		});
 
 		test('E2E: buildPromptArgs formats -p, output-format text, permissions, and directory add-dir', () => {
-			const { service, settings } = createService({ activeProvider: 'claude' });
+			const { service, settings } = createService({
+				activeProvider: 'claude',
+				hasAcceptedProcessExecutionDisclaimer: true
+			});
 			const pkgPath = path.resolve('package.json');
 			const args = service.buildPromptArgs('claude', settings.providers.claude, 'Refactor module', {
 				attachedFiles: [pkgPath]
@@ -554,79 +560,29 @@ ollama           qwen2.5-coder:1.5b                 4096      2048       no
 	});
 
 	// ==========================================
-	// 6. Custom CLI E2E
-	// ==========================================
-	describe('Custom CLI (custom) Integration', () => {
-		test('E2E: custom provider interpolates prompt template into arguments', () => {
-			const { service, settings } = createService({ activeProvider: 'custom' });
-			const customConfig = {
-				...settings.providers.custom,
-				cliCommand: 'my-agent',
-				promptTemplate: 'run --task {prompt} --format=markdown'
-			};
-			const args = service.buildPromptArgs('custom', customConfig, 'Build a dashboard');
-			assert.deepEqual(args, ['run', '--task', 'Build a dashboard', '--format=markdown']);
-		});
-
-		test('E2E: custom CLI model discovery succeeds returning empty list', async () => {
-			const { service } = createService({ activeProvider: 'custom' });
-			const result = await service.fetchAvailableModels('custom');
-			assert.equal(result.success, true);
-			assert.deepEqual(result.models, []);
-			assert.equal(result.isFallback, false);
-		});
-
-		test('E2E: custom CLI streams output tokens to completion', async () => {
-			let currentProc: MockProcess | null = null;
-			const mockSpawner = (() => {
-				currentProc = createMockProcess();
-				return currentProc as any;
-			}) as any;
-
-			const { service, settings } = createService({ activeProvider: 'custom' }, mockSpawner);
-			let receivedTokens = '';
-			let completedFull = '';
-
-			const callbacks: CliStreamCallbacks = {
-				onToken: (tok) => { receivedTokens += tok; },
-				onComplete: (full) => { completedFull = full; }
-			};
-
-			const sendPromise = service.sendPrompt('Execute custom task', callbacks);
-			assert.ok(currentProc);
-
-			currentProc!.stdout.emit('data', Buffer.from('Custom Agent Output: Step 1 complete. '));
-			currentProc!.stdout.emit('data', Buffer.from('Step 2 complete.'));
-			currentProc!.emit('close', 0, null);
-			await sendPromise;
-
-			assert.equal(receivedTokens, 'Custom Agent Output: Step 1 complete. Step 2 complete.');
-			assert.equal(completedFull, 'Custom Agent Output: Step 1 complete. Step 2 complete.');
-		});
-	});
-
-	// ==========================================
-	// 7. Cross-Platform WSL Mode E2E
+	// 6. Cross-Platform WSL Mode E2E
 	// ==========================================
 	describe('WSL Execution Mode (Across Providers)', () => {
-		test('E2E: WSL mode wraps CLI execution with wsl -d Ubuntu --cd', () => {
+		test('E2E: WSL mode wraps CLI execution with wsl --cd (and optional -d distro)', () => {
 			const { service, settings } = createService();
-			const providers: AiProviderId[] = ['antigravity', 'copilot', 'pi', 'claude', 'codex', 'custom'];
+			const providers: AiProviderId[] = ['antigravity', 'copilot', 'pi', 'claude', 'codex'];
 
 			for (const p of providers) {
 				const conf = {
 					...settings.providers[p],
 					useWsl: true,
-					cliCommand: p === 'custom' ? 'my-cli' : p
+					cliCommand: p
 				};
 				const resolved = (service as any).resolveExecution(conf, p, 'C:\\Users\\test\\vault');
 				assert.equal(resolved.command, 'wsl', `Provider ${p} must use wsl executable`);
-				assert.equal(resolved.prefixArgs[0], '-d');
-				assert.equal(resolved.prefixArgs[1], 'Ubuntu');
-				assert.equal(resolved.prefixArgs[2], '--cd');
-				assert.equal(resolved.prefixArgs[3], '/mnt/c/Users/test/vault');
-				assert.equal(resolved.prefixArgs[4], '--');
-				assert.equal(resolved.prefixArgs[5], conf.cliCommand);
+				assert.deepEqual(resolved.prefixArgs, ['--cd', '/mnt/c/Users/test/vault', '--', conf.cliCommand]);
+
+				const distroResolved = (service as any).resolveExecution(
+					{ ...conf, wslDistro: 'Debian' },
+					p,
+					'C:\\Users\\test\\vault'
+				);
+				assert.deepEqual(distroResolved.prefixArgs, ['-d', 'Debian', '--cd', '/mnt/c/Users/test/vault', '--', conf.cliCommand]);
 			}
 		});
 	});
@@ -872,29 +828,10 @@ ollama           qwen2.5-coder:1.5b                 4096      2048       no
 			assert.ok(spawnedCalls[2].stdin.includes('Extract key formulas'));
 		});
 
-		test('E2E: custom CLI option is absent from settings provider selection', () => {
+		test('E2E: settings provider selection contains only the 5 supported providers', () => {
 			const { settings } = createService();
-			// Mock dropdown options collector
-			const options: Record<string, string> = {};
-			const mockDropdown = {
-				selectEl: { addClass: () => {}, setCssStyles: () => {} },
-				addOption: (val: string, label: string) => { options[val] = label; },
-				setValue: () => {},
-				onChange: () => {}
-			};
-
-			// Simulate settings dropdown registration
-			const availableProviders = ['antigravity', 'copilot', 'pi', 'claude', 'codex'];
-			for (const p of availableProviders) {
-				mockDropdown.addOption(p, p);
-			}
-
-			assert.ok(!('custom' in options));
-			assert.ok('antigravity' in options);
-			assert.ok('copilot' in options);
-			assert.ok('pi' in options);
-			assert.ok('claude' in options);
-			assert.ok('codex' in options);
+			const providerKeys = Object.keys(settings.providers);
+			assert.deepEqual(providerKeys, ['antigravity', 'copilot', 'pi', 'claude', 'codex']);
 		});
 	});
 });

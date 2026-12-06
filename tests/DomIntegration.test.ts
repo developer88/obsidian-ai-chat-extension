@@ -475,4 +475,57 @@ describe('AntigravitySettingTab - Real DOM Integration', () => {
 		await new Promise((r) => setTimeout(r, 10));
 		assert.equal(settings.hasAcceptedProcessExecutionDisclaimer, true);
 	});
+
+	test('ProcessExecutionNoticeModal discloses auto-approval flags and respects Cancel vs Acknowledge', async () => {
+		const { ProcessExecutionNoticeModal } = await import('../src/modals/ModelSuggestModal');
+		let confirmed = 0;
+		const modal = new ProcessExecutionNoticeModal({} as never, () => {
+			confirmed += 1;
+		});
+		modal.onOpen();
+
+		const text = modal.contentEl.textContent || '';
+		assert.ok(text.includes('--dangerously-skip-permissions'));
+		assert.ok(text.includes('--allow-all-tools'));
+
+		const buttons = Array.from(modal.contentEl.querySelectorAll<HTMLButtonElement>('button'));
+		const cancelBtn = buttons.find((b) => b.textContent === 'Cancel');
+		const ackBtn = buttons.find((b) => b.textContent === 'Acknowledge and proceed');
+		assert.ok(cancelBtn);
+		assert.ok(ackBtn);
+
+		cancelBtn.click();
+		assert.equal(confirmed, 0);
+
+		modal.onOpen();
+		const ackBtn2 = Array.from(modal.contentEl.querySelectorAll<HTMLButtonElement>('button'))
+			.find((b) => b.textContent === 'Acknowledge and proceed')!;
+		ackBtn2.click();
+		assert.equal(confirmed, 1);
+	});
+
+	test('ExternalFileExecutionModal renders path and invokes onDecision for reveal, open, cancel, and close', async () => {
+		const { ExternalFileExecutionModal } = await import('../src/modals/ModelSuggestModal');
+		const decisions: string[] = [];
+
+		const modalReveal = new ExternalFileExecutionModal({} as never, 'C:\\Temp\\run.bat', (d) => decisions.push(d));
+		modalReveal.onOpen();
+		assert.ok((modalReveal.contentEl.textContent || '').includes('C:\\Temp\\run.bat'));
+		const revealBtn = Array.from(modalReveal.contentEl.querySelectorAll<HTMLButtonElement>('button'))
+			.find((b) => b.textContent === 'Reveal in folder')!;
+		revealBtn.click();
+		assert.deepEqual(decisions, ['reveal']);
+
+		const modalOpen = new ExternalFileExecutionModal({} as never, '/tmp/run.sh', (d) => decisions.push(d));
+		modalOpen.onOpen();
+		const openBtn = Array.from(modalOpen.contentEl.querySelectorAll<HTMLButtonElement>('button'))
+			.find((b) => b.textContent === 'Open anyway')!;
+		openBtn.click();
+		assert.deepEqual(decisions, ['reveal', 'open']);
+
+		const modalClose = new ExternalFileExecutionModal({} as never, '/tmp/run.sh', (d) => decisions.push(d));
+		modalClose.onOpen();
+		modalClose.onClose();
+		assert.deepEqual(decisions, ['reveal', 'open', 'cancel']);
+	});
 });
