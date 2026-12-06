@@ -3,13 +3,19 @@ import { promises as fs } from 'fs';
 import { tmpdir } from 'os';
 import * as path from 'path';
 import { AiChatPluginSettings, DictationMode } from '../types';
+import {
+	DANGEROUS_CLI_COMMAND_REGEX,
+	parseAndValidateCliArgs,
+	sanitizeWslDistro,
+	tokenizeCliArgs
+} from '../utils/cliArgs';
 import { AgyCliService } from './AgyCliService';
 
 export type SttSpawnFn = (command: string, args: string[], options: SpawnOptions) => ChildProcess;
 
 export type SttConfig = Pick<
 	AiChatPluginSettings,
-	'dictationMode' | 'sttCliCommand' | 'sttCliArgs' | 'sttUseWsl'
+	'dictationMode' | 'sttCliCommand' | 'sttCliArgs' | 'sttUseWsl' | 'sttWslDistro'
 >;
 
 export interface OsDictationHint {
@@ -36,32 +42,36 @@ export function toWslAudioPath(winPath: string): string {
 	return winPath.replace(/\\/g, '/');
 }
 
+function substitutePlaceholderArgs(parts: string[], placeholder: string, value: string): string[] {
+	const args: string[] = [];
+	let substituted = false;
+
+	for (const part of parts) {
+		if (part === placeholder) {
+			args.push(value);
+			substituted = true;
+		} else if (part.includes(placeholder)) {
+			args.push(part.replace(placeholder, value));
+			substituted = true;
+		} else {
+			args.push(part);
+		}
+	}
+
+	if (!substituted) {
+		args.push(value);
+	}
+
+	return args;
+}
+
 /**
  * Builds the CLI argument list for a local STT binary, substituting {file} with the audio path.
  */
 export function buildSttArgs(template: string | undefined, audioFilePath: string): string[] {
 	const rawTemplate = template?.trim() || '';
-	const args: string[] = [];
-
-	if (rawTemplate.includes('{file}')) {
-		const parts = rawTemplate.split(/\s+/);
-		for (const part of parts) {
-			if (part === '{file}') {
-				args.push(audioFilePath);
-			} else if (part.includes('{file}')) {
-				args.push(part.replace('{file}', audioFilePath));
-			} else {
-				args.push(part);
-			}
-		}
-	} else {
-		if (rawTemplate.length > 0) {
-			args.push(...rawTemplate.split(/\s+/));
-		}
-		args.push(audioFilePath);
-	}
-
-	return args;
+	const parts = rawTemplate ? tokenizeCliArgs(rawTemplate) : [];
+	return substitutePlaceholderArgs(parts, '{file}', audioFilePath);
 }
 
 /**
@@ -104,29 +114,29 @@ export function getOsDictationHint(platform: NodeJS.Platform = process.platform)
  * Resolves the executable command and argument vector for invoking a local STT CLI.
  */
 export function resolveSttExecution(
-	config: Pick<AiChatPluginSettings, 'sttCliCommand' | 'sttCliArgs' | 'sttUseWsl'>,
+	config: Pick<AiChatPluginSettings, 'sttCliCommand' | 'sttCliArgs' | 'sttUseWsl' | 'sttWslDistro'>,
 	audioFilePath: string
 ): { command: string; args: string[] } {
 	const rawCmd = (config.sttCliCommand || '').trim();
 	if (!rawCmd) {
 		throw new Error('Local STT CLI command is not configured. Set it in Sidecar AI settings.');
 	}
-	if (/[;&|`$<>]/.test(rawCmd)) {
+	if (DANGEROUS_CLI_COMMAND_REGEX.test(rawCmd)) {
 		throw new Error(`Invalid characters in Local STT CLI command: "${rawCmd}".`);
 	}
 
 	const sanitizedArgsTemplate = (config.sttCliArgs || '{file}').trim();
-	if (/[;&|`$<>]/.test(sanitizedArgsTemplate)) {
-		throw new Error('Invalid shell metacharacters in Local STT CLI arguments.');
-	}
+	const validatedParts = parseAndValidateCliArgs(sanitizedArgsTemplate);
 
 	const targetAudioPath = config.sttUseWsl ? toWslAudioPath(audioFilePath) : audioFilePath;
-	const sttArgs = buildSttArgs(sanitizedArgsTemplate, targetAudioPath);
+	const sttArgs = substitutePlaceholderArgs(validatedParts, '{file}', targetAudioPath);
 
 	if (config.sttUseWsl) {
+		const distro = sanitizeWslDistro(config.sttWslDistro);
+		const wslArgs = distro ? ['-d', distro, '--', rawCmd, ...sttArgs] : ['--', rawCmd, ...sttArgs];
 		return {
 			command: 'wsl',
-			args: ['-d', 'Ubuntu', '--', rawCmd, ...sttArgs]
+			args: wslArgs
 		};
 	}
 
@@ -308,7 +318,7 @@ export class DictationService {
 	 */
 	public transcribeAudioFile(
 		audioFilePath: string,
-		config: Pick<AiChatPluginSettings, 'sttCliCommand' | 'sttCliArgs' | 'sttUseWsl'>
+		config: Pick<AiChatPluginSettings, 'sttCliCommand' | 'sttCliArgs' | 'sttUseWsl' | 'sttWslDistro'>
 	): Promise<string> {
 		this.abort();
 		const { command, args } = resolveSttExecution(config, audioFilePath);
@@ -374,7 +384,7 @@ export class DictationService {
 	public async transcribeBuffer(
 		buffer: ArrayBuffer | Uint8Array,
 		extension: string,
-		config: Pick<AiChatPluginSettings, 'sttCliCommand' | 'sttCliArgs' | 'sttUseWsl'>
+		config: Pick<AiChatPluginSettings, 'sttCliCommand' | 'sttCliArgs' | 'sttUseWsl' | 'sttWslDistro'>
 	): Promise<string> {
 		const safeExt = extension.replace(/[^a-zA-Z0-9]/g, '') || 'webm';
 		const tempFilePath = path.join(

@@ -1,5 +1,6 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'events';
 import * as path from 'path';
 import { AgyCliService, formatPromptWithHistory, HistoryTurn, getUserHomeDir } from '../src/services/AgyCliService';
 import {
@@ -10,7 +11,10 @@ import {
 	COPILOT_DEFAULT_MODELS
 } from '../src/types';
 
-function createMockService(initialSettings: Partial<AiChatPluginSettings> = {}) {
+function createMockService(
+	initialSettings: Partial<AiChatPluginSettings> = {},
+	spawner?: ConstructorParameters<typeof AgyCliService>[3]
+) {
 	const currentSettings: AiChatPluginSettings = {
 		...DEFAULT_SETTINGS,
 		...initialSettings,
@@ -38,7 +42,8 @@ function createMockService(initialSettings: Partial<AiChatPluginSettings> = {}) 
 		() => currentSettings,
 		async (newSettings) => {
 			Object.assign(currentSettings, newSettings);
-		}
+		},
+		spawner
 	);
 
 	return { service, currentSettings };
@@ -74,6 +79,13 @@ describe('AgyCliService - Path & Command Sanitization', () => {
 		assert.equal(AgyCliService.sanitizeCliCommand('$(whoami)', 'copilot'), 'copilot');
 		assert.equal(AgyCliService.sanitizeCliCommand('pi > outfile', 'pi'), 'pi');
 		assert.equal(AgyCliService.sanitizeCliCommand('pi < input', 'pi'), 'pi');
+		assert.equal(AgyCliService.sanitizeCliCommand('pi\nwhoami', 'pi'), 'pi');
+		assert.equal(AgyCliService.sanitizeCliCommand('pi\r\ncalc', 'pi'), 'pi');
+		assert.equal(AgyCliService.sanitizeCliCommand('pi ^& calc', 'pi'), 'pi');
+		assert.equal(AgyCliService.sanitizeCliCommand('pi %COMSPEC%', 'pi'), 'pi');
+		assert.equal(AgyCliService.sanitizeCliCommand('(pi)', 'pi'), 'pi');
+		assert.equal(AgyCliService.sanitizeCliCommand('"pi"', 'pi'), 'pi');
+		assert.equal(AgyCliService.sanitizeCliCommand("'pi'", 'pi'), 'pi');
 	});
 
 	test('getSpawnEnvironment includes standard binaries and custom flags', () => {
@@ -109,13 +121,16 @@ describe('AgyCliService - Path & Command Sanitization', () => {
 			assert.ok(linuxEnv.PATH?.includes('/home/user/bin'));
 
 			Object.defineProperty(process, 'platform', { value: 'win32' });
-			process.env.PATH = 'C:\\Windows\\system32;C:\\Windows';
+			delete process.env.PATH;
+			process.env.Path = 'C:\\Windows\\system32;C:\\Windows';
 			const winEnv = AgyCliService.getSpawnEnvironment();
 			const expectedPiWinPath = path.win32.join(getUserHomeDir(), '.pi', 'agent', 'bin');
+			assert.equal('Path' in winEnv, false, 'Windows Path key should be normalized to PATH');
 			assert.ok(winEnv.PATH?.includes(expectedPiWinPath));
 			assert.ok(winEnv.PATH?.includes('C:\\Windows\\system32'));
 		} finally {
 			Object.defineProperty(process, 'platform', { value: originalPlatform });
+			delete process.env.Path;
 			process.env.PATH = originalPath;
 		}
 	});
@@ -348,15 +363,23 @@ describe('AgyCliService - resolveExecution', () => {
 	const { service } = createMockService();
 	const resolverService = service as any;
 
-	test('resolves command for WSL with distro and vault cd prefix', () => {
-		const config = {
+	test('resolves command for WSL with default or configured distro and vault cd prefix', () => {
+		const defaultDistroConfig = {
 			...DEFAULT_SETTINGS.providers.antigravity,
 			useWsl: true,
 			cliCommand: 'agy'
 		};
-		const resolved = resolverService.resolveExecution(config, 'antigravity', 'C:\\Users\\test\\vault');
-		assert.equal(resolved.command, 'wsl');
-		assert.deepEqual(resolved.prefixArgs, ['-d', 'Ubuntu', '--cd', '/mnt/c/Users/test/vault', '--', 'agy']);
+		const defaultResolved = resolverService.resolveExecution(defaultDistroConfig, 'antigravity', 'C:\\Users\\test\\vault');
+		assert.equal(defaultResolved.command, 'wsl');
+		assert.deepEqual(defaultResolved.prefixArgs, ['--cd', '/mnt/c/Users/test/vault', '--', 'agy']);
+
+		const customDistroConfig = {
+			...defaultDistroConfig,
+			wslDistro: 'Ubuntu-24.04'
+		};
+		const customResolved = resolverService.resolveExecution(customDistroConfig, 'antigravity', 'C:\\Users\\test\\vault');
+		assert.equal(customResolved.command, 'wsl');
+		assert.deepEqual(customResolved.prefixArgs, ['-d', 'Ubuntu-24.04', '--cd', '/mnt/c/Users/test/vault', '--', 'agy']);
 	});
 
 	test('resolves command for Windows cmd wrappers or standard executables', () => {
@@ -772,6 +795,72 @@ describe('AgyCliService - Multi-Provider Model Cache & Parallel Refresh', () => 
 		assert.ok(results.claude.models.length > 0);
 	});
 });
+
+describe('AgyCliService - Argument Tokenization, Validation & cmd.exe Escaping', () => {
+	test('buildPromptArgs tokenizes quoted extraCliFlags and rejects dangerous metacharacters', () => {
+		const { service, currentSettings } = createMockService();
+
+		const validArgs = service.buildPromptArgs('antigravity', {
+			...currentSettings.providers.antigravity,
+			defaultMode: 'plan',
+			extraCliFlags: '--system-prompt "Be concise and clear" --add-dir "C:\\Program Files (x86)\\vault"'
+		}, 'Hello');
+
+		assert.ok(validArgs.includes('--mode=plan'));
+		assert.ok(validArgs.includes('--system-prompt'));
+		assert.ok(validArgs.includes('Be concise and clear'));
+		assert.ok(validArgs.includes('--add-dir'));
+		assert.ok(validArgs.includes('C:\\Program Files (x86)\\vault'));
+
+		const invalidArgs = service.buildPromptArgs('antigravity', {
+			...currentSettings.providers.antigravity,
+			defaultMode: 'plan & calc',
+			extraCliFlags: '--verbose && whoami'
+		}, 'Hello');
+
+		assert.ok(!invalidArgs.some(a => a.startsWith('--mode=')), 'Invalid defaultMode should be ignored');
+		assert.ok(!invalidArgs.includes('whoami'), 'Invalid extraCliFlags should be ignored');
+		assert.ok(!invalidArgs.includes('&&'), 'Invalid extraCliFlags should be ignored');
+	});
+
+	test('sendPrompt escapes bare cmd.exe metacharacters when invoking cmd.exe on Windows', async () => {
+		const originalPlatform = process.platform;
+		let capturedCommand = '';
+		let capturedArgs: string[] = [];
+
+		const mockSpawner = ((command: string, args: string[]) => {
+			capturedCommand = command;
+			capturedArgs = args;
+			const proc = new EventEmitter() as any;
+			proc.stdin = { write: () => {}, end: () => {}, on: () => {} };
+			proc.stdout = new EventEmitter();
+			proc.stderr = new EventEmitter();
+			proc.killed = false;
+			setImmediate(() => proc.emit('close', 0));
+			return proc;
+		}) as any;
+
+		try {
+			Object.defineProperty(process, 'platform', { value: 'win32' });
+			const { service, currentSettings } = createMockService({}, mockSpawner);
+			currentSettings.activeProvider = 'custom';
+			currentSettings.providers.custom.enabled = true;
+			currentSettings.providers.custom.cliCommand = 'my-cli.cmd';
+			currentSettings.providers.custom.promptTemplate = '--prompt {prompt}';
+
+			await service.sendPrompt('foo&calc', { onChunk: () => {}, onComplete: () => {}, onError: () => {} });
+
+			assert.equal(capturedCommand, 'cmd.exe');
+			assert.equal(capturedArgs[0], '/c');
+			assert.equal(capturedArgs[1], 'my-cli.cmd');
+			assert.equal(capturedArgs[2], '--prompt');
+			assert.equal(capturedArgs[3], 'foo^&calc');
+		} finally {
+			Object.defineProperty(process, 'platform', { value: originalPlatform });
+		}
+	});
+});
+
 
 
 

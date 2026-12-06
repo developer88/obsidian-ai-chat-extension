@@ -621,7 +621,7 @@ ollama           qwen2.5-coder:1.5b                 4096      2048       no
 	// 7. Cross-Platform WSL Mode E2E
 	// ==========================================
 	describe('WSL Execution Mode (Across Providers)', () => {
-		test('E2E: WSL mode wraps CLI execution with wsl -d Ubuntu --cd', () => {
+		test('E2E: WSL mode wraps CLI execution with wsl --cd (and optional -d distro)', () => {
 			const { service, settings } = createService();
 			const providers: AiProviderId[] = ['antigravity', 'copilot', 'pi', 'claude', 'codex', 'custom'];
 
@@ -633,12 +633,14 @@ ollama           qwen2.5-coder:1.5b                 4096      2048       no
 				};
 				const resolved = (service as any).resolveExecution(conf, p, 'C:\\Users\\test\\vault');
 				assert.equal(resolved.command, 'wsl', `Provider ${p} must use wsl executable`);
-				assert.equal(resolved.prefixArgs[0], '-d');
-				assert.equal(resolved.prefixArgs[1], 'Ubuntu');
-				assert.equal(resolved.prefixArgs[2], '--cd');
-				assert.equal(resolved.prefixArgs[3], '/mnt/c/Users/test/vault');
-				assert.equal(resolved.prefixArgs[4], '--');
-				assert.equal(resolved.prefixArgs[5], conf.cliCommand);
+				assert.deepEqual(resolved.prefixArgs, ['--cd', '/mnt/c/Users/test/vault', '--', conf.cliCommand]);
+
+				const distroResolved = (service as any).resolveExecution(
+					{ ...conf, wslDistro: 'Debian' },
+					p,
+					'C:\\Users\\test\\vault'
+				);
+				assert.deepEqual(distroResolved.prefixArgs, ['-d', 'Debian', '--cd', '/mnt/c/Users/test/vault', '--', conf.cliCommand]);
 			}
 		});
 	});
