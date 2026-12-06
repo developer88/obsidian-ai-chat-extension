@@ -1,5 +1,5 @@
 import { spawn, ChildProcess } from 'child_process';
-import { existsSync, readFileSync, statSync } from 'fs';
+import { existsSync, statSync } from 'fs';
 import { homedir } from 'os';
 import * as path from 'path';
 import type { App } from 'obsidian';
@@ -10,11 +10,6 @@ import {
 	ModelDiscoveryResult,
 	AiProviderId,
 	ProviderConfig,
-	ANTIGRAVITY_MODELS,
-	PI_DEFAULT_MODELS,
-	COPILOT_DEFAULT_MODELS,
-	CLAUDE_DEFAULT_MODELS,
-	CODEX_DEFAULT_MODELS,
 	DEFAULT_PROVIDER_CONFIGS,
 	PROVIDER_METADATA
 } from '../types';
@@ -25,6 +20,20 @@ import {
 	parseAndValidateCliArgs,
 	sanitizeWslDistro
 } from '../utils/cliArgs';
+import {
+	getCopilotPlanStatus as getCopilotPlanStatusHelper,
+	getCopilotUserCachePath as getCopilotUserCachePathHelper,
+	getProviderAdapter,
+	parseAntigravityModels as parseAntigravityModelsHelper,
+	parseCopilotModels as parseCopilotModelsHelper,
+	parsePiModels as parsePiModelsHelper,
+	ProviderExecution,
+	ProviderExecutionContext,
+	ProviderStreamParser,
+	SendPromptOptions
+} from '../providers';
+
+export type { SendPromptOptions };
 
 export interface HistoryTurn {
 	role: 'user' | 'assistant';
@@ -38,10 +47,6 @@ export interface HistoryTurn {
 export interface HistoryFormatOptions {
 	maxHistoryTurns?: number;
 	maxHistoryChars?: number;
-}
-
-export interface SendPromptOptions {
-	attachedFiles?: string[];
 }
 
 export function formatPromptWithHistory(
@@ -65,7 +70,7 @@ export function formatPromptWithHistory(
 	const formattedTurns: string[] = [];
 	for (const turn of recentTurns) {
 		if (turn.role === 'user') {
-			let userBody = turn.content.trim();
+			const userBody = turn.content.trim();
 			let prefixes = '';
 			if (turn.attachedContextPath && !userBody.includes(turn.attachedContextPath)) {
 				prefixes += `Here is the context: "${turn.attachedContextPath}":\n\n`;
@@ -293,11 +298,24 @@ export class AgyCliService {
 		return env;
 	}
 
+	private getProviderContext(): ProviderExecutionContext {
+		return {
+			spawner: this.spawner,
+			getSpawnEnvironment: () => AgyCliService.getSpawnEnvironment(),
+			resolveExecution: (config, providerId, vaultPath) => this.resolveExecution(config, providerId, vaultPath),
+			toWslPath: (winPath) => this.toWslPath(winPath),
+			isVaultFileOrDirectory: (targetPath) => this.isVaultFileOrDirectory(targetPath),
+			getUserHomeDir: () => this.getHomeDir(),
+			useLocalAppDataEnv: this.getHomeDir === getUserHomeDir,
+			allowAutoApprove: Boolean(this.getSettings().hasAcceptedProcessExecutionDisclaimer)
+		};
+	}
+
 	private resolveExecution(
 		config: ProviderConfig,
 		targetProvider: AiProviderId,
 		vaultPath?: string
-	): { command: string; prefixArgs: string[] } {
+	): ProviderExecution {
 		const defaultCmd = PROVIDER_METADATA[targetProvider]?.defaultCmd || 'agy';
 		const rawCmd = AgyCliService.sanitizeCliCommand(config.cliCommand, defaultCmd);
 
@@ -314,7 +332,7 @@ export class AgyCliService {
 			return { command: 'wsl', prefixArgs };
 		}
 
-		const home = getUserHomeDir();
+		const home = this.getHomeDir();
 
 		if (process.platform === 'win32') {
 			let resolvedCmd = rawCmd;
@@ -407,281 +425,43 @@ export class AgyCliService {
 	}
 
 	public getModelDiscoveryArgs(targetProvider: AiProviderId): string[] {
-		if (targetProvider === 'copilot') {
-			return ['help', 'config'];
-		}
-		if (targetProvider === 'pi') {
-			return ['--list-models'];
-		}
-		if (targetProvider === 'claude' || targetProvider === 'codex') {
-			return [];
-		}
-		return ['models'];
+		return getProviderAdapter(targetProvider).getModelDiscoveryArgs();
 	}
 
 	public async checkAuthStatus(providerId?: AiProviderId): Promise<{ loggedIn: boolean; error?: string }> {
 		const settings = this.getSettings();
 		const targetProvider = providerId || settings.activeProvider || 'antigravity';
 		const config = (settings.providers && settings.providers[targetProvider]) || DEFAULT_PROVIDER_CONFIGS[targetProvider];
-
-		if (targetProvider === 'claude') {
-			try {
-				const { command, prefixArgs } = this.resolveExecution(config, 'claude');
-				const authChild = this.spawner(command, [...prefixArgs, 'auth', 'status'], {
-					env: AgyCliService.getSpawnEnvironment(),
-					shell: false,
-					timeout: 5000,
-					stdio: ['ignore', 'pipe', 'pipe']
-				});
-				let authStdout = '';
-				authChild.stdout?.on('data', (d: Buffer) => {
-					authStdout += d.toString();
-				});
-				await new Promise<void>((r) => {
-					authChild.on('close', () => r());
-					authChild.on('error', () => r());
-				});
-				if (authStdout.trim()) {
-					try {
-						const statusObj = JSON.parse(authStdout) as { loggedIn?: boolean; authMethod?: string };
-						if (statusObj.loggedIn === false) {
-							return {
-								loggedIn: false,
-								error: 'Claude Code CLI is installed, but not signed in. Run "claude auth login" in your terminal to sign in.'
-							};
-						}
-					} catch {
-						// Ignore JSON parse error
-					}
-				}
-				return { loggedIn: true };
-			} catch {
-				return { loggedIn: true };
-			}
-		}
-
-		if (targetProvider === 'codex') {
-			try {
-				const { command, prefixArgs } = this.resolveExecution(config, 'codex');
-				const authChild = this.spawner(command, [...prefixArgs, 'login', 'status'], {
-					env: AgyCliService.getSpawnEnvironment(),
-					shell: false,
-					timeout: 5000,
-					stdio: ['ignore', 'pipe', 'pipe']
-				});
-				let authOut = '';
-				authChild.stdout?.on('data', (d: Buffer) => { authOut += d.toString(); });
-				authChild.stderr?.on('data', (d: Buffer) => { authOut += d.toString(); });
-				const exitCode = await new Promise<number | null>((r) => {
-					authChild.on('close', (code) => r(code));
-					authChild.on('error', () => r(null));
-				});
-				const lower = authOut.toLowerCase();
-				if (
-					(exitCode !== null && exitCode !== 0) ||
-					lower.includes('not logged in') ||
-					lower.includes('logged out') ||
-					lower.includes('not authenticated')
-				) {
-					return {
-						loggedIn: false,
-						error: 'OpenAI Codex CLI is installed, but not signed in. Run "codex login" in your terminal to sign in.'
-					};
-				}
-				return { loggedIn: true };
-			} catch {
-				return { loggedIn: true };
-			}
-		}
-
-		if (targetProvider === 'copilot') {
-			try {
-				const env = AgyCliService.getSpawnEnvironment();
-				if (env.COPILOT_GITHUB_TOKEN || env.GH_TOKEN || env.GITHUB_TOKEN) {
-					return { loggedIn: true };
-				}
-
-				let ghAuthFailed = false;
-				try {
-					const ghCmd = process.platform === 'win32' ? 'gh.exe' : 'gh';
-					const ghChild = this.spawner(ghCmd, ['auth', 'status'], {
-						env,
-						shell: false,
-						timeout: 5000,
-						stdio: ['ignore', 'pipe', 'pipe']
-					});
-					let ghOut = '';
-					ghChild.stdout?.on('data', (d: Buffer) => { ghOut += d.toString(); });
-					ghChild.stderr?.on('data', (d: Buffer) => { ghOut += d.toString(); });
-					const ghCode = await new Promise<number | null>((r) => {
-						ghChild.on('close', (code) => r(code));
-						ghChild.on('error', () => r(null));
-					});
-					if (ghCode === 0 && (ghOut.toLowerCase().includes('logged in') || ghOut.toLowerCase().includes('active account: true'))) {
-						return { loggedIn: true };
-					}
-					if (ghCode !== null && ghCode !== 0 && ghOut.toLowerCase().includes('not logged in')) {
-						ghAuthFailed = true;
-					}
-				} catch {
-					// gh binary not present, proceed
-				}
-
-				const home = this.getHomeDir();
-				const copilotDir = home ? path.join(home, '.copilot') : '';
-				const hasCopilotConfig = copilotDir && existsSync(copilotDir) && (
-					existsSync(path.join(copilotDir, 'config.json')) ||
-					existsSync(path.join(copilotDir, 'session-store.db')) ||
-					existsSync(path.join(copilotDir, 'settings.json'))
-				);
-
-				if (!hasCopilotConfig && ghAuthFailed) {
-					return {
-						loggedIn: false,
-						error: 'GitHub Copilot CLI is installed, but not signed in. Run "copilot login" in your terminal to authenticate.'
-					};
-				}
-
-				return { loggedIn: true };
-			} catch {
-				return { loggedIn: true };
-			}
-		}
-
-		if (targetProvider === 'antigravity') {
-			try {
-				const home = this.getHomeDir();
-				const oauthPath = home ? path.join(home, '.gemini', 'oauth_creds.json') : '';
-				const googleAccountsPath = home ? path.join(home, '.gemini', 'google_accounts.json') : '';
-				const hasValidCredsFile = [oauthPath, googleAccountsPath].some((filePath) => {
-					if (!filePath || !existsSync(filePath)) return false;
-					try {
-						const raw = readFileSync(filePath, 'utf8').trim();
-						if (!raw) return false;
-						const parsed: unknown = JSON.parse(raw);
-						return parsed !== null && typeof parsed === 'object' && Object.keys(parsed).length > 0;
-					} catch (e) {
-						console.warn(`[Sidecar AI] Could not parse Antigravity auth file (${filePath}):`, e);
-						return false;
-					}
-				});
-
-				if (hasValidCredsFile) {
-					return { loggedIn: true };
-				}
-
-				const { command, prefixArgs } = this.resolveExecution(config, 'antigravity');
-				const child = this.spawner(command, [...prefixArgs, 'models'], {
-					env: AgyCliService.getSpawnEnvironment(),
-					shell: false,
-					timeout: 7000,
-					stdio: ['ignore', 'pipe', 'pipe']
-				});
-				let out = '';
-				child.stdout?.on('data', (d: Buffer) => { out += d.toString(); });
-				child.stderr?.on('data', (d: Buffer) => { out += d.toString(); });
-				const exitCode = await new Promise<number | null>((r) => {
-					child.on('close', (code) => r(code));
-					child.on('error', () => r(null));
-				});
-				const lower = out.toLowerCase();
-				if (
-					(exitCode !== null && exitCode !== 0) ||
-					lower.includes('not authenticated') ||
-					lower.includes('401') ||
-					lower.includes('please sign in') ||
-					lower.includes('authentication failed')
-				) {
-					return {
-						loggedIn: false,
-						error: 'Google Antigravity CLI is installed, but not signed in. Run "agy" in your terminal to authenticate.'
-					};
-				}
-				return { loggedIn: true };
-			} catch {
-				return { loggedIn: true };
-			}
-		}
-
-		return { loggedIn: true };
+		const adapter = getProviderAdapter(targetProvider);
+		return adapter.checkAuthStatus(config, this.getProviderContext());
 	}
 
 	public async fetchAvailableModels(providerId?: AiProviderId): Promise<ModelDiscoveryResult> {
 		const settings = this.getSettings();
 		const targetProvider = providerId || settings.activeProvider || 'antigravity';
 		const config = (settings.providers && settings.providers[targetProvider]) || DEFAULT_PROVIDER_CONFIGS[targetProvider];
+		const adapter = getProviderAdapter(targetProvider);
+		const ctx = this.getProviderContext();
 
-		if (targetProvider === 'claude') {
-			const auth = await this.checkAuthStatus('claude');
+		if (adapter.discoverModels) {
+			const result = await adapter.discoverModels(config, ctx);
 			if (settings.providers?.[targetProvider]) {
-				settings.providers[targetProvider].cachedModels = CLAUDE_DEFAULT_MODELS;
+				settings.providers[targetProvider].cachedModels = result.models;
 				settings.providers[targetProvider].lastRetrieved = Date.now();
 				await this.saveSettings(settings);
 			}
-			return {
-				success: true,
-				models: CLAUDE_DEFAULT_MODELS,
-				isFallback: !auth.loggedIn,
-				error: auth.error
-			};
+			return result;
 		}
-		if (targetProvider === 'codex') {
-			const home = this.getHomeDir();
-			const { models, usedFallback, cacheError } = this.readCodexModelsCache(home);
 
-			try {
-				const configPath = home ? path.join(home, '.codex', 'config.toml') : '';
-				if (configPath && existsSync(configPath)) {
-					const content = readFileSync(configPath, 'utf8');
-					const modelMatch = content.match(/^\s*model\s*=\s*["']([^"'\r\n]+)["']/m);
-					if (modelMatch && modelMatch[1]) {
-						const configuredModel = modelMatch[1].trim();
-						const existingIdx = models.findIndex(m => m.id === configuredModel);
-						if (existingIdx > 0) {
-							const [found] = models.splice(existingIdx, 1);
-							models.unshift(found);
-						} else if (existingIdx === -1) {
-							models.unshift({
-								id: configuredModel,
-								label: `${configuredModel} (Configured)`,
-								efforts: ['Low', 'Medium', 'High'],
-								defaultEffort: 'Low'
-							});
-						}
-					}
-				}
-			} catch (e) {
-				console.warn('[Sidecar AI] Error reading Codex config.toml:', e);
-			}
-			const auth = await this.checkAuthStatus('codex');
-			if (settings.providers?.[targetProvider]) {
-				settings.providers[targetProvider].cachedModels = models;
-				settings.providers[targetProvider].lastRetrieved = Date.now();
-				await this.saveSettings(settings);
-			}
-			return {
-				success: true,
-				models,
-				isFallback: usedFallback || !auth.loggedIn,
-				error: auth.error || cacheError
-			};
-		}
-		const defaultModelsForProvider = targetProvider === 'antigravity'
-			? ANTIGRAVITY_MODELS
-			: (targetProvider === 'pi'
-				? PI_DEFAULT_MODELS
-				: (targetProvider === 'copilot'
-					? (this.getCopilotPlanStatus().isFree
-						? [{ id: 'auto', label: 'Copilot Fusion (Auto - Recommended)', efforts: [] }]
-						: COPILOT_DEFAULT_MODELS)
-					: []));
+		const defaultModelsForProvider = adapter.getDefaultModels
+			? adapter.getDefaultModels(ctx)
+			: adapter.defaultModels;
 
 		const fallbackModels = config.cachedModels && config.cachedModels.length > 0
 			? config.cachedModels
 			: defaultModelsForProvider;
 
-		const queryArgs = this.getModelDiscoveryArgs(targetProvider);
-
+		const queryArgs = adapter.getModelDiscoveryArgs();
 		const { command, prefixArgs } = this.resolveExecution(config, targetProvider);
 		const args = [...prefixArgs, ...queryArgs];
 
@@ -718,14 +498,9 @@ export class AgyCliService {
 				child.on('close', (code) => {
 					void (async () => {
 						if (code === 0 && output.trim()) {
-							let parsed: ModelDefinition[] = [];
-							if (targetProvider === 'copilot') {
-								const planStatus = this.getCopilotPlanStatus();
-								parsed = this.parseCopilotModels(output, planStatus.isFree);
-							} else if (targetProvider === 'pi') {
-								parsed = this.parsePiModels(output);
-							} else {
-								parsed = this.parseAntigravityModels(output);
+							let parsed = adapter.parseModels ? adapter.parseModels(output) : [...defaultModelsForProvider];
+							if (adapter.augmentDiscoveredModels) {
+								parsed = await adapter.augmentDiscoveredModels(parsed, ctx);
 							}
 
 							if (parsed.length > 0) {
@@ -848,309 +623,24 @@ export class AgyCliService {
 		return results as Record<AiProviderId, ModelDiscoveryResult>;
 	}
 
-	private readCodexModelsCache(home: string): { models: ModelDefinition[]; usedFallback: boolean; cacheError?: string } {
-		const cachePath = home ? path.join(home, '.codex', 'models_cache.json') : '';
-		if (!cachePath || !existsSync(cachePath)) {
-			return { models: [...CODEX_DEFAULT_MODELS], usedFallback: true };
-		}
-
-		try {
-			const cacheRaw = readFileSync(cachePath, 'utf8');
-			interface RawCodexCacheModel {
-				slug?: unknown;
-				display_name?: unknown;
-				visibility?: unknown;
-				supported_in_api?: unknown;
-				default_reasoning_level?: unknown;
-				supported_reasoning_levels?: Array<{ effort?: unknown }>;
-			}
-			interface RawCodexCache {
-				models?: unknown;
-			}
-			const cacheData = JSON.parse(cacheRaw) as RawCodexCache;
-			if (!cacheData || typeof cacheData !== 'object' || !Array.isArray(cacheData.models)) {
-				console.warn('[Sidecar AI] Unexpected schema in Codex models_cache.json: missing models array.');
-				return {
-					models: [...CODEX_DEFAULT_MODELS],
-					usedFallback: true,
-					cacheError: 'Codex models cache has an unrecognized schema; using built-in default models.'
-				};
-			}
-
-			const rawModels = cacheData.models as RawCodexCacheModel[];
-			const visible = rawModels.filter((m): m is RawCodexCacheModel & { slug: string } =>
-				Boolean(m) &&
-				typeof m === 'object' &&
-				typeof m.slug === 'string' &&
-				m.slug.trim().length > 0 &&
-				(m.visibility === 'list' || (m.visibility !== 'hide' && m.visibility !== undefined)) &&
-				m.supported_in_api !== false
-			);
-
-			const models: ModelDefinition[] = visible.map(m => {
-				const slug = m.slug.trim();
-				const efforts: string[] = Array.isArray(m.supported_reasoning_levels)
-					? m.supported_reasoning_levels
-						.map((r) => (r && typeof r.effort === 'string' ? r.effort.trim() : ''))
-						.filter((eff): eff is string => eff.length > 0)
-						.map((eff) => eff.charAt(0).toUpperCase() + eff.slice(1))
-					: [];
-				const defaultEffortRaw = typeof m.default_reasoning_level === 'string' ? m.default_reasoning_level.trim() : '';
-				const defaultEffort = defaultEffortRaw
-					? defaultEffortRaw.charAt(0).toUpperCase() + defaultEffortRaw.slice(1)
-					: (efforts[0] || undefined);
-				const label = typeof m.display_name === 'string' && m.display_name.trim()
-					? m.display_name.trim()
-					: slug;
-				return {
-					id: slug,
-					label,
-					efforts,
-					defaultEffort
-				};
-			});
-
-			if (models.length === 0) {
-				const hasAnySlug = rawModels.some(m => Boolean(m) && typeof m === 'object' && typeof m.slug === 'string' && m.slug.trim().length > 0);
-				if (rawModels.length > 0 && !hasAnySlug) {
-					console.warn('[Sidecar AI] Codex models_cache.json contained no valid model entries.');
-					return {
-						models: [...CODEX_DEFAULT_MODELS],
-						usedFallback: true,
-						cacheError: 'Codex models cache contained no valid models; using built-in default models.'
-					};
-				}
-				return { models: [...CODEX_DEFAULT_MODELS], usedFallback: true };
-			}
-
-			return { models, usedFallback: false };
-		} catch (e) {
-			console.warn('[Sidecar AI] Error reading Codex models_cache.json:', e);
-			return {
-				models: [...CODEX_DEFAULT_MODELS],
-				usedFallback: true,
-				cacheError: 'Codex models cache is unreadable or invalid JSON; using built-in default models.'
-			};
-		}
-	}
-
 	public getCopilotUserCachePath(): string | null {
-		const home = this.getHomeDir();
-		const candidates: string[] = [];
-
-		if (this.getHomeDir === getUserHomeDir && process.platform === 'win32' && process.env.LOCALAPPDATA) {
-			candidates.push(path.join(process.env.LOCALAPPDATA, 'copilot', 'copilot-user-cache.json'));
-		}
-		if (home) {
-			candidates.push(path.join(home, 'AppData', 'Local', 'copilot', 'copilot-user-cache.json'));
-			candidates.push(path.join(home, 'Library', 'Caches', 'copilot', 'copilot-user-cache.json'));
-			candidates.push(path.join(home, '.cache', 'copilot', 'copilot-user-cache.json'));
-		}
-
-		for (const p of candidates) {
-			if (existsSync(p)) return p;
-		}
-		return null;
+		return getCopilotUserCachePathHelper(this.getHomeDir(), this.getHomeDir === getUserHomeDir);
 	}
 
 	public getCopilotPlanStatus(): { isFree: boolean } {
-		try {
-			const cachePath = this.getCopilotUserCachePath();
-			if (cachePath && existsSync(cachePath)) {
-				const raw = readFileSync(cachePath, 'utf8');
-				const cleaned = raw.replace(/^\s*\/\/.*$/gm, '');
-				interface CopilotUserCacheEntry {
-					response?: {
-						access_type_sku?: string;
-						quota_snapshots?: {
-							premium_interactions?: {
-								has_quota?: boolean;
-								entitlement?: number;
-							};
-						};
-					};
-				}
-				interface CopilotUserCacheFile {
-					copilotUserCache?: Record<string, CopilotUserCacheEntry>;
-				}
-				const data = JSON.parse(cleaned) as CopilotUserCacheFile;
-				const cacheMap = data?.copilotUserCache;
-				if (!cacheMap || typeof cacheMap !== 'object' || Array.isArray(cacheMap)) {
-					console.warn('[Sidecar AI] Unexpected schema in copilot-user-cache.json; assuming standard Copilot plan.');
-					return { isFree: false };
-				}
-				for (const entry of Object.values(cacheMap)) {
-					const resp = entry?.response;
-					if (resp && typeof resp === 'object') {
-						if (resp.access_type_sku === 'free_limited_copilot' || resp.quota_snapshots?.premium_interactions?.has_quota === false) {
-							return { isFree: true };
-						}
-					}
-				}
-			}
-		} catch (e) {
-			console.warn('[Sidecar AI] Error reading copilot-user-cache.json:', e);
-		}
-		return { isFree: false };
+		return getCopilotPlanStatusHelper(this.getHomeDir(), this.getHomeDir === getUserHomeDir);
 	}
 
 	public parseCopilotModels(rawOutput: string, isFreePlan = false): ModelDefinition[] {
-		if (isFreePlan) {
-			return [{
-				id: 'auto',
-				label: 'Copilot Fusion (Auto - Recommended)',
-				efforts: []
-			}];
-		}
-
-		const models: ModelDefinition[] = [];
-
-		// If the output contains an 'Unavailable models' section (e.g. from copilot /model output),
-		// strip it out so unavailable plan models are never parsed as selectable choices!
-		const accessibleOutput = rawOutput.split(/unavailable\s+models/i)[0];
-
-		// 1. `copilot help config` lists models as `- "id"` bullets under the `model` setting
-		const configMatch = accessibleOutput.match(/^\s*`model`:[^\n]*(?:\n(?![ \t]*-|[ \t]*`)[^\n]*)*\n((?:[ \t]*-[ \t]*"[^"\n]+"[ \t]*\r?\n?)+)/m);
-		if (configMatch && configMatch[1]) {
-			for (const line of configMatch[1].split(/\r?\n/)) {
-				const id = line.match(/-\s*"([^"]+)"/)?.[1]?.trim();
-				if (id && !models.some(m => m.id === id)) {
-					const label = id.toLowerCase() === 'auto'
-						? 'Copilot Fusion (Auto - Recommended)'
-						: `${id} (Paid plan)`;
-					models.push({ id, label, efforts: [] });
-				}
-			}
-		}
-
-		// 2. Legacy `copilot --help` format: --model <model> ... (choices: ...) or (allowed values: ...)
-		if (models.length === 0) {
-			const modelMatch = accessibleOutput.match(/--model\s+<model>[\s\S]*?\((?:choices|allowed values):\s*([^)]+)\)/i);
-			if (modelMatch && modelMatch[1]) {
-				const items = modelMatch[1].split(/,\s*/);
-				for (const item of items) {
-					const cleaned = item.replace(/['"]/g, '').trim();
-					if (cleaned && !models.some(m => m.id === cleaned)) {
-						const label = cleaned.toLowerCase() === 'auto'
-							? 'Copilot Fusion (Auto - Recommended)'
-							: `${cleaned} (Paid plan)`;
-						models.push({
-							id: cleaned,
-							label,
-							efforts: []
-						});
-					}
-				}
-			}
-		}
-
-		if (models.length > 0) {
-			// Always ensure 'auto' (Copilot Fusion) is included and placed at the top for Copilot
-			if (!models.some(m => m.id === 'auto')) {
-				models.unshift({
-					id: 'auto',
-					label: 'Copilot Fusion (Auto - Recommended)',
-					efforts: []
-				});
-			}
-			return models;
-		}
-
-		// If CLI output has no enumerated model choices (e.g. Copilot CLI 1.0.105+),
-		// return the standard default catalog with Copilot Fusion
-		return [...COPILOT_DEFAULT_MODELS];
+		return parseCopilotModelsHelper(rawOutput, isFreePlan);
 	}
 
-	private parseAntigravityModels(rawOutput: string): ModelDefinition[] {
-		const lines = rawOutput.split('\n');
-		const grouped = new Map<string, { label: string; efforts: string[]; map: Record<string, string> }>();
-
-		for (const rawLine of lines) {
-			const line = rawLine.trim();
-			if (!line || line.startsWith('Available') || line.startsWith('---') || line.startsWith('ID')) {
-				continue;
-			}
-
-			const parts = line.split(/\s{2,}|\t/);
-			const id = parts[0]?.trim();
-			const label = parts[1]?.trim() || id;
-
-			if (!id) continue;
-
-			const effortMatch = id.match(/^(.*?)-(low|medium|high|xhigh|max)$/i);
-			if (effortMatch) {
-				const baseId = effortMatch[1];
-				const effortRaw = effortMatch[2].toLowerCase();
-				const effortTitle = effortRaw.charAt(0).toUpperCase() + effortRaw.slice(1);
-
-				if (!grouped.has(baseId)) {
-					const baseLabel = label.replace(/\s*\((low|medium|high|xhigh|max)\)/i, '').trim();
-					grouped.set(baseId, { label: baseLabel, efforts: [], map: {} });
-				}
-				const item = grouped.get(baseId)!;
-				if (!item.efforts.includes(effortTitle)) {
-					item.efforts.push(effortTitle);
-					item.map[effortRaw] = id;
-				}
-			} else {
-				if (!grouped.has(id)) {
-					grouped.set(id, { label, efforts: [], map: {} });
-				}
-			}
-		}
-
-		const result: ModelDefinition[] = [];
-		for (const [id, data] of grouped.entries()) {
-			result.push({
-				id,
-				label: data.label,
-				efforts: data.efforts,
-				defaultEffort: data.efforts.includes('Medium') ? 'Medium' : (data.efforts[0] || undefined),
-				effortModelMap: Object.keys(data.map).length > 0 ? data.map : undefined
-			});
-		}
-
-		return result.length > 0 ? result : ANTIGRAVITY_MODELS;
+	public parseAntigravityModels(rawOutput: string): ModelDefinition[] {
+		return parseAntigravityModelsHelper(rawOutput);
 	}
 
-	private parsePiModels(rawOutput: string): ModelDefinition[] {
-		const lines = rawOutput.split('\n');
-		const models: ModelDefinition[] = [];
-
-		for (const rawLine of lines) {
-			const line = rawLine.trim();
-			if (!line || line.toLowerCase().startsWith('provider') || line.startsWith('---') || line.startsWith('ID')) {
-				continue;
-			}
-
-			const parts = line.split(/\s+/);
-			if (parts.length < 2) continue;
-
-			const provider = parts[0];
-			const model = parts[1];
-			// Preserve unambiguous combined identifier <provider>/<model> (e.g. github-copilot/claude-haiku-4.5)
-			const scopedId = `${provider}/${model}`;
-			const isThinking = parts.length >= 5 && parts[4].toLowerCase() === 'yes';
-
-			const providerFormatted = provider.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-			const cleanModel = model
-				.split('-')
-				.map(w => w.charAt(0).toUpperCase() + w.slice(1))
-				.join(' ');
-
-			const label = `${cleanModel} (${providerFormatted})`;
-			// Pi supports off, low, medium, high when model supports thinking
-			const efforts = isThinking ? ['Off', 'Low', 'Medium', 'High'] : [];
-
-			models.push({
-				id: scopedId,
-				label,
-				efforts,
-				defaultEffort: isThinking ? 'High' : undefined
-			});
-		}
-
-		return models.length > 0 ? models : PI_DEFAULT_MODELS;
+	public parsePiModels(rawOutput: string): ModelDefinition[] {
+		return parsePiModelsHelper(rawOutput);
 	}
 
 	/**
@@ -1199,138 +689,8 @@ export class AgyCliService {
 		prompt: string,
 		options?: SendPromptOptions
 	): string[] {
-		const args: string[] = [];
-		const allowAutoApprove = Boolean(this.getSettings().hasAcceptedProcessExecutionDisclaimer);
-
-		if (providerId === 'pi') {
-			// Pi Coding Agent uses -p (print/non-interactive mode) and reads the prompt from stdin.
-			// Passing prompt via stdin avoids Windows cmd.exe argument newline truncation and the 8191-char limit.
-			args.push('-p');
-
-			if (config.selectedModel) {
-				args.push('--model', config.selectedModel);
-			}
-
-			const selectedEffort = (config.modelEfforts?.[config.selectedModel] || 'high').toLowerCase();
-			if (selectedEffort && selectedEffort !== 'off') {
-				args.push('--thinking', selectedEffort);
-			} else if (selectedEffort === 'off') {
-				args.push('--thinking', 'off');
-			}
-
-			// If files are attached, pass them as @file arguments so models (even small local LLMs) read the note content
-			const validFiles = (options?.attachedFiles || []).filter(f => f && this.isVaultFileOrDirectory(f).exists);
-			if (validFiles.length > 0) {
-				const formattedFiles = validFiles.map(f => `@${config.useWsl ? this.toWslPath(f) : f}`);
-				args.push('--', ...formattedFiles);
-			}
-		} else if (providerId === 'claude') {
-			// Path A: Standalone execution; multi-turn history is provided by Obsidian via formatPromptWithHistory.
-			args.push('-p');
-			args.push('--output-format', 'text');
-			if (allowAutoApprove) {
-				args.push('--dangerously-skip-permissions');
-			}
-
-			if (config.selectedModel) {
-				args.push('--model', config.selectedModel);
-			}
-
-			const selectedEffort = config.modelEfforts?.[config.selectedModel];
-			if (selectedEffort) {
-				args.push('--effort', selectedEffort.toLowerCase());
-			}
-
-			const validFiles = (options?.attachedFiles || []).filter(f => f && this.isVaultFileOrDirectory(f).exists);
-			const addedDirs = new Set<string>();
-			for (const f of validFiles) {
-				try {
-					const info = this.isVaultFileOrDirectory(f);
-					const dir = info.isDirectory ? f : path.dirname(f);
-					if (!addedDirs.has(dir)) {
-						addedDirs.add(dir);
-						args.push('--add-dir', config.useWsl ? this.toWslPath(dir) : dir);
-					}
-				} catch {
-					// ignore filesystem errors
-				}
-			}
-		} else if (providerId === 'codex') {
-			// Path A: Standalone execution; multi-turn history is provided by Obsidian via formatPromptWithHistory.
-			args.push('exec');
-			args.push('--color', 'never');
-			const validFiles = (options?.attachedFiles || []).filter(f => f && this.isVaultFileOrDirectory(f).exists);
-			const addedDirs = new Set<string>();
-			for (const f of validFiles) {
-				try {
-					const info = this.isVaultFileOrDirectory(f);
-					const dir = info.isDirectory ? f : path.dirname(f);
-					if (!addedDirs.has(dir)) {
-						addedDirs.add(dir);
-						args.push('--add-dir', config.useWsl ? this.toWslPath(dir) : dir);
-					}
-				} catch {
-					// ignore filesystem errors
-				}
-			}
-
-			args.push('--skip-git-repo-check');
-			args.push('--json');
-
-			if (config.selectedModel) {
-				args.push('-m', config.selectedModel);
-			}
-
-			const selectedEffort = config.modelEfforts?.[config.selectedModel];
-			if (selectedEffort) {
-				args.push('-c', `model_reasoning_effort="${selectedEffort.toLowerCase()}"`);
-			}
-
-			// Pass '-' so codex reads instructions from stdin, avoiding Windows cmd.exe newline command truncation
-			args.push('-');
-		} else {
-			// Standard providers (Copilot, Antigravity) use -p <prompt> on argv.
-			// CLI limitation: `agy -p` / `--print` in text mode requires the prompt as a flag argument
-			// (`flag needs an argument: -p`; `--input-format stream-json` requires `--output-format stream-json`),
-			// and `copilot -p, --prompt <text>` requires `<text>` as an option argument in non-interactive mode.
-			// Both are invoked directly without cmd.exe (via .exe or wsl), avoiding cmd.exe's 8,191-char limit.
-			// Path A: Standalone execution; multi-turn history is provided by Obsidian via formatPromptWithHistory.
-			args.push('-p', prompt);
-
-			if (providerId === 'copilot') {
-				// Copilot CLI flags
-				args.push('-s'); // Silent mode (only response)
-				if (allowAutoApprove) {
-					args.push('--allow-all-tools'); // Allow tools non-interactively
-				}
-				args.push('--output-format', 'text');
-
-				if (config.selectedModel && config.selectedModel !== 'auto') {
-					args.push('--model', config.selectedModel);
-				} else {
-					args.push('--model', 'auto');
-				}
-			} else {
-				// Antigravity CLI flags
-				args.push('--output-format', 'text');
-				if (allowAutoApprove) {
-					args.push('--dangerously-skip-permissions');
-				}
-
-				if (config.selectedModel) {
-					const models = config.cachedModels && config.cachedModels.length > 0 ? config.cachedModels : ANTIGRAVITY_MODELS;
-					const modelDef = models.find(m => m.id === config.selectedModel);
-					const selectedEffort = (config.modelEfforts?.[config.selectedModel] || modelDef?.defaultEffort || 'Medium').toLowerCase();
-
-					let exactCliModelId = config.selectedModel;
-					if (modelDef && modelDef.effortModelMap && modelDef.effortModelMap[selectedEffort]) {
-						exactCliModelId = modelDef.effortModelMap[selectedEffort];
-					}
-
-					args.push('--model', exactCliModelId);
-				}
-			}
-		}
+		const adapter = getProviderAdapter(providerId);
+		const args = adapter.buildPromptArgs(config, prompt, options, this.getProviderContext());
 
 		// Execution mode if specified
 		const trimmedMode = config.defaultMode?.trim();
@@ -1355,6 +715,15 @@ export class AgyCliService {
 		return args;
 	}
 
+	private createDefaultStreamParser(callbacks: CliStreamCallbacks): ProviderStreamParser {
+		return {
+			onChunk: (chunk: string) => {
+				callbacks.onToken?.(chunk);
+			},
+			flush: () => {}
+		};
+	}
+
 	public sendPrompt(
 		prompt: string,
 		callbacks: CliStreamCallbacks,
@@ -1365,6 +734,7 @@ export class AgyCliService {
 		const settings = this.getSettings();
 		const providerId = settings.activeProvider || 'antigravity';
 		const config = this.getActiveProviderConfig();
+		const adapter = getProviderAdapter(providerId);
 		const vaultPath = this.getVaultBasePath();
 		const args: string[] = [];
 
@@ -1377,7 +747,18 @@ export class AgyCliService {
 
 		let fullResponse = '';
 		let errorOutput = '';
-		let codexJsonBuffer = '';
+
+		const trackingCallbacks: CliStreamCallbacks = {
+			...callbacks,
+			onToken: (chunk: string) => {
+				fullResponse += chunk;
+				callbacks.onToken?.(chunk);
+			}
+		};
+
+		const streamParser = adapter.createStreamParser
+			? adapter.createStreamParser(trackingCallbacks)
+			: this.createDefaultStreamParser(trackingCallbacks);
 
 		return new Promise<void>((resolve, reject) => {
 			let settled = false;
@@ -1405,7 +786,7 @@ export class AgyCliService {
 				this.activeProcess = child;
 				if (child.stdin) {
 					child.stdin.on('error', () => {});
-					if (providerId === 'pi' || providerId === 'codex' || providerId === 'claude') {
+					if (adapter.usesStdinForPrompt) {
 						child.stdin.write(prompt, 'utf8');
 						child.stdin.end();
 					} else {
@@ -1414,55 +795,11 @@ export class AgyCliService {
 				}
 
 				child.stdout?.on('data', (data: Buffer) => {
-					const chunk = data.toString();
-
-					if (providerId === 'codex') {
-						codexJsonBuffer += chunk;
-						const lines = codexJsonBuffer.split('\n');
-						codexJsonBuffer = lines.pop() || '';
-
-						for (const line of lines) {
-							const trimmed = line.trim();
-							if (!trimmed) continue;
-							if (trimmed.startsWith('{')) {
-								try {
-									const event = JSON.parse(trimmed) as {
-										type?: string;
-										item?: { type?: string; text?: string };
-										delta?: { text?: string };
-									};
-									if (event.type === 'item.completed') {
-										if (event.item?.type === 'agent_message' && event.item?.text) {
-											const text = event.item.text;
-											const tokenChunk = fullResponse && !fullResponse.endsWith('\n\n') ? `\n\n${text}` : text;
-											fullResponse += tokenChunk;
-											callbacks.onToken?.(tokenChunk);
-										}
-									} else if (event.type === 'item.delta') {
-										const deltaText = event.delta?.text || event.item?.text || '';
-										if (deltaText) {
-											fullResponse += deltaText;
-											callbacks.onToken?.(deltaText);
-										}
-									}
-								} catch {
-									fullResponse += trimmed + '\n';
-									callbacks.onToken?.(trimmed + '\n');
-								}
-							} else {
-								fullResponse += trimmed + '\n';
-								callbacks.onToken?.(trimmed + '\n');
-							}
-						}
-					} else {
-						fullResponse += chunk;
-						callbacks.onToken?.(chunk);
-					}
+					streamParser.onChunk(data.toString());
 				});
 
 				child.stderr?.on('data', (data: Buffer) => {
-					const chunk = data.toString();
-					errorOutput += chunk;
+					errorOutput += data.toString();
 				});
 
 				child.on('error', (err: Error) => {
@@ -1482,29 +819,7 @@ export class AgyCliService {
 						return;
 					}
 
-					if (providerId === 'codex' && codexJsonBuffer.trim()) {
-						const trimmed = codexJsonBuffer.trim();
-						if (trimmed.startsWith('{')) {
-							try {
-								const event = JSON.parse(trimmed) as {
-									type?: string;
-									item?: { type?: string; text?: string };
-								};
-								if (event.item?.type === 'agent_message' && event.item?.text) {
-									const text = event.item.text;
-									const tokenChunk = fullResponse && !fullResponse.endsWith('\n\n') ? `\n\n${text}` : text;
-									fullResponse += tokenChunk;
-									callbacks.onToken?.(tokenChunk);
-								}
-							} catch {
-								fullResponse += trimmed;
-								callbacks.onToken?.(trimmed);
-							}
-						} else {
-							fullResponse += trimmed;
-							callbacks.onToken?.(trimmed);
-						}
-					}
+					streamParser.flush();
 
 					if (signal === 'SIGINT' || signal === 'SIGTERM') {
 						callbacks.onComplete?.(fullResponse + '\n\n*(Generation stopped)*');
@@ -1529,49 +844,17 @@ export class AgyCliService {
 						}
 
 						const errorCheck = (finalError + ' ' + fullResponse).toLowerCase();
-						if (providerId === 'claude' && errorCheck.includes('not logged in')) {
-							finalError = 'Claude Code CLI is not signed in. Run "claude auth login" in your terminal to authenticate.';
-						} else if (
-							providerId === 'codex' &&
-							(errorCheck.includes('not logged in') ||
-							 errorCheck.includes('not authenticated') ||
-							 errorCheck.includes('logged out') ||
-							 errorCheck.includes('login required') ||
-							 (errorCheck.includes('unauthorized') && !errorCheck.includes('allow-all')))
-						) {
-							finalError = 'OpenAI Codex CLI is not signed in. Run "codex login" in your terminal to sign in.';
-						} else if (
-							providerId === 'copilot' &&
-							(errorCheck.includes('not authenticated') ||
-							 errorCheck.includes('not logged in') ||
-							 errorCheck.includes('authentication failed') ||
-							 errorCheck.includes('oauth token required') ||
-							 errorCheck.includes('unauthorized'))
-						) {
-							finalError = 'GitHub Copilot CLI is not signed in. Run "copilot login" in your terminal to authenticate.';
-						} else if (
-							providerId === 'antigravity' &&
-							(errorCheck.includes('not authenticated') ||
-							 errorCheck.includes('please sign in') ||
-							 errorCheck.includes('authentication failed') ||
-							 errorCheck.includes('oauth_creds') ||
-							 errorCheck.includes('401 unauthorized'))
-						) {
-							finalError = 'Google Antigravity CLI is not signed in. Run "agy" in your terminal to authenticate.';
+						const mappedAuthError = adapter.mapAuthError?.(errorCheck);
+						if (mappedAuthError) {
+							finalError = mappedAuthError;
 						}
 
-						// Automatic fallback for Copilot if a specific model flag is not available in user's plan
-						if (
-							providerId === 'copilot' &&
-							config.selectedModel &&
-							config.selectedModel !== 'auto' &&
-							(finalError.includes('from --model flag is not available') || fullResponse.includes('from --model flag is not available'))
-						) {
-							const unavailableModel = config.selectedModel;
-							console.warn(`[Sidecar AI] Model "${unavailableModel}" is not available in Copilot plan. Retrying with Copilot Fusion (Auto).`);
-							config.selectedModel = 'auto';
+						const retryDecision = adapter.shouldRetryWithFallback?.(config, finalError, fullResponse);
+						if (retryDecision) {
+							console.warn(`[Sidecar AI] Model "${config.selectedModel}" is not available. Retrying with ${retryDecision.nextModel}.`);
+							config.selectedModel = retryDecision.nextModel;
 							void this.saveSettings(this.getSettings());
-							callbacks.onToken?.(`*(Model "${unavailableModel}" is not available on your Copilot plan (Free tier only includes Copilot Fusion). Automatically switched to Copilot Fusion (Auto)...)*\n\n`);
+							callbacks.onToken?.(retryDecision.noticeText);
 							this.sendPrompt(prompt, callbacks, options).then(resolveOnce, rejectOnce);
 							return;
 						}

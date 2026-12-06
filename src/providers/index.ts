@@ -1,0 +1,40 @@
+import type { AiProviderId } from '../types';
+import { AntigravityProviderAdapter } from './antigravity';
+import { ClaudeProviderAdapter } from './claude';
+import type { CliProviderAdapter } from './CliProviderAdapter';
+import { CodexProviderAdapter } from './codex';
+import { CopilotProviderAdapter } from './copilot';
+import { PiProviderAdapter } from './pi';
+
+export type {
+	AuthCheckResult,
+	CliProviderAdapter,
+	FallbackRetryDecision,
+	ProviderExecution,
+	ProviderExecutionContext,
+	ProviderStreamParser,
+	SendPromptOptions
+} from './CliProviderAdapter';
+export { collectAttachedDirs } from './CliProviderAdapter';
+export { AntigravityProviderAdapter, parseAntigravityModels } from './antigravity';
+export {
+	CopilotProviderAdapter,
+	getCopilotPlanStatus,
+	getCopilotUserCachePath,
+	parseCopilotModels
+} from './copilot';
+export { PiProviderAdapter, parsePiModels } from './pi';
+export { ClaudeProviderAdapter } from './claude';
+export { CodexProviderAdapter, readCodexModelsCache } from './codex';
+
+export const PROVIDER_ADAPTERS: Record<AiProviderId, CliProviderAdapter> = {
+	antigravity: new AntigravityProviderAdapter(),
+	copilot: new CopilotProviderAdapter(),
+	pi: new PiProviderAdapter(),
+	claude: new ClaudeProviderAdapter(),
+	codex: new CodexProviderAdapter()
+};
+
+export function getProviderAdapter(providerId: AiProviderId): CliProviderAdapter {
+	return PROVIDER_ADAPTERS[providerId] || PROVIDER_ADAPTERS.antigravity;
+}
