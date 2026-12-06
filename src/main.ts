@@ -213,7 +213,12 @@ export default class AntigravityPlugin extends Plugin {
 		}
 
 		if (!(this.settings.activeProvider in DEFAULT_PROVIDER_CONFIGS)) {
-			this.settings.activeProvider = 'antigravity';
+			const unsupportedProvider = String(this.settings.activeProvider);
+			console.error(`[Sidecar AI] Active provider "${unsupportedProvider}" is no longer supported. Please select a supported provider in settings.`);
+			new Notice(
+				`Sidecar AI: Provider "${unsupportedProvider}" is no longer supported. Please select a supported provider in settings.`,
+				8000
+			);
 		}
 
 		// Ensure copilot provider has 'auto' available and valid selectedModel
