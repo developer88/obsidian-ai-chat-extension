@@ -5,6 +5,35 @@ All notable changes to the **Sidecar AI** Obsidian plugin will be documented in 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.0] - 2026-12-06
+
+### Security
+- **CLI Execution & Windows/WSL Hardening**: Hardened CLI execution, argument tokenization (`cliArgs`), and Windows `cmd.exe` / WSL command safety.
+- **Permission Gating & Executable Link Confirmation**: Gated CLI auto-approval flags behind explicit user consent (`allowAutoApprove`) and added confirmation before opening external executable/script `file://` links.
+- **Model Discovery & Cache Hardening**: Audited CLI model discovery and hardened cache file fallbacks (`models_cache.json`, `copilot-user-cache.json`, auth files).
+- **Dev Dependency Updates**: Bumped `cross-spawn` (`7.1.2`) and `minimatch` (`11.0.10`).
+
+### Changed
+- **Modular Architecture Refactor**:
+  - Split `AgyCliService` into dedicated provider adapters under `src/providers/` (`antigravity`, `copilot`, `pi`, `claude`, `codex`).
+  - Split `AntigravityChatView` into modular UI components (`ChatContextMenu`, `DictationController`, `MessageRenderer`).
+- **Path A History Reconciliation**: Removed `conversationId` tracking and the session badge to align with client-managed conversation history, stripping any legacy persisted `conversationId` fields on load.
+
+### Fixed
+- **CLI Process Lifecycle & Streaming Performance**:
+  - Fixed `AgyCliService.abort()` dead `SIGTERM` fallback (synchronously captures/clears `activeProcess` before timeout and uses Node `setTimeout`).
+  - Updated `AgyCliService.sendPrompt()` to return a `Promise` that resolves/rejects on child process close/error.
+  - Throttled/debounced streaming `MarkdownRenderer.render()` in `AntigravityChatView` with a render sequence guard to prevent O(N²) re-renders and out-of-order overwrites.
+  - Resolved 9 `eslint` `obsidianmd/ui/sentence-case` warnings.
+- **Unsupported Active Provider Feedback**: Added an error notice on plugin load when the persisted active provider is unsupported.
+
+### Removed
+- **Custom CLI Dead Code & Docs**: Removed leftover Custom CLI references and dead code from manifests, docs, and source files.
+- **Ollama Probe**: Removed the unused Ollama probe from model discovery.
+
+### Testing
+- Added real DOM/integration tests (`DomIntegration.test.ts`), `cliArgs` unit tests (`CliArgs.test.ts`), provider adapter tests (`Providers.test.ts`), and view component tests (`ViewComponents.test.ts`) for a total of 184 passing tests across 43 suites.
+
 ## [4.1.0] - 2026-11-27
 
 ### Added

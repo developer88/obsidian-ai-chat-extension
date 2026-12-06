@@ -1,6 +1,6 @@
 {
   "name": "sidecar-ai",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "Native Obsidian AI chat sidebar powered by Google Antigravity, GitHub Copilot, Pi Coding Agent, Claude Code, and OpenAI Codex",
   "main": "main.js",
   "scripts": {
