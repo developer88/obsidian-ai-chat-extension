@@ -144,20 +144,6 @@ export class AgyCliService {
 		return settings.providers[providerId];
 	}
 
-	public getConversationId(): string | null {
-		const config = this.getActiveProviderConfig();
-		return config.conversationId || null;
-	}
-
-	public setConversationId(id: string | null): void {
-		const settings = this.getSettings();
-		const providerId = settings.activeProvider || 'antigravity';
-		if (settings.providers && settings.providers[providerId]) {
-			settings.providers[providerId].conversationId = id;
-			void this.saveSettings(settings);
-		}
-	}
-
 	public isRunning(): boolean {
 		return this.activeProcess !== null && !this.activeProcess.killed;
 	}
@@ -193,7 +179,6 @@ export class AgyCliService {
 
 	public resetSession(): void {
 		this.abort();
-		this.setConversationId(null);
 	}
 
 	private getVaultBasePath(): string {
@@ -1435,14 +1420,10 @@ export class AgyCliService {
 								try {
 									const event = JSON.parse(trimmed) as {
 										type?: string;
-										thread_id?: string;
 										item?: { type?: string; text?: string };
 										delta?: { text?: string };
 									};
-									if (event.type === 'thread.started' && event.thread_id) {
-										this.setConversationId(event.thread_id);
-										callbacks.onConversationId?.(event.thread_id);
-									} else if (event.type === 'item.completed') {
+									if (event.type === 'item.completed') {
 										if (event.item?.type === 'agent_message' && event.item?.text) {
 											const text = event.item.text;
 											const tokenChunk = fullResponse && !fullResponse.endsWith('\n\n') ? `\n\n${text}` : text;
@@ -1467,16 +1448,6 @@ export class AgyCliService {
 						}
 					} else {
 						fullResponse += chunk;
-
-						const match = chunk.match(/conversation[:\s]+([a-zA-Z0-9_-]{8,})/i) ||
-							chunk.match(/session[:\s]+([a-zA-Z0-9_-]{8,})/i) ||
-							chunk.match(/resume[:\s]+([a-zA-Z0-9_-]{8,})/i) ||
-							chunk.match(/"session_id"\s*:\s*"([a-zA-Z0-9_-]+)"/i);
-						if (match && match[1]) {
-							this.setConversationId(match[1]);
-							callbacks.onConversationId?.(match[1]);
-						}
-
 						callbacks.onToken?.(chunk);
 					}
 				});
@@ -1509,13 +1480,9 @@ export class AgyCliService {
 							try {
 								const event = JSON.parse(trimmed) as {
 									type?: string;
-									thread_id?: string;
 									item?: { type?: string; text?: string };
 								};
-								if (event.type === 'thread.started' && event.thread_id) {
-									this.setConversationId(event.thread_id);
-									callbacks.onConversationId?.(event.thread_id);
-								} else if (event.item?.type === 'agent_message' && event.item?.text) {
+								if (event.item?.type === 'agent_message' && event.item?.text) {
 									const text = event.item.text;
 									const tokenChunk = fullResponse && !fullResponse.endsWith('\n\n') ? `\n\n${text}` : text;
 									fullResponse += tokenChunk;
@@ -1532,20 +1499,20 @@ export class AgyCliService {
 					}
 
 					if (signal === 'SIGINT' || signal === 'SIGTERM') {
-						callbacks.onComplete?.(fullResponse + '\n\n*(Generation stopped)*', this.getConversationId() || undefined);
+						callbacks.onComplete?.(fullResponse + '\n\n*(Generation stopped)*');
 						resolveOnce();
 						return;
 					}
 
 					if (code === 0) {
-						callbacks.onComplete?.(fullResponse, this.getConversationId() || undefined);
+						callbacks.onComplete?.(fullResponse);
 						resolveOnce();
 					} else {
 						let finalError = errorOutput
 							.replace(/Reading additional input from stdin\.\.\./g, '')
 							.trim();
 						if (!finalError && fullResponse.trim()) {
-							callbacks.onComplete?.(fullResponse, this.getConversationId() || undefined);
+							callbacks.onComplete?.(fullResponse);
 							resolveOnce();
 							return;
 						}

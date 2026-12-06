@@ -48,7 +48,6 @@ export class AntigravityChatView extends ItemView {
 	private contextPillEl!: HTMLElement;
 	private modelTriggerBtn!: HTMLElement;
 	private modelTriggerLabel!: HTMLElement;
-	private sessionBadgeEl!: HTMLElement;
 	private refreshModelsBtn!: HTMLElement;
 	private customProviderBadge!: HTMLElement;
 	private static readonly STREAM_RENDER_THROTTLE_MS = 80;
@@ -132,15 +131,6 @@ export class AntigravityChatView extends ItemView {
 		const titleIcon = titleGroup.createSpan({ cls: 'agy-title-icon' });
 		setIcon(titleIcon, 'bot');
 		titleGroup.createSpan({ text: 'Sidecar AI', cls: 'agy-title-text' });
-
-		const convId = this.cliService.getConversationId();
-		this.sessionBadgeEl = titleGroup.createSpan({
-			cls: 'agy-session-badge',
-			text: convId ? `ID: ${convId.slice(0, 6)}` : ''
-		});
-		if (!convId) {
-			this.sessionBadgeEl.setCssStyles({ display: 'none' });
-		}
 
 		const actionsGroup = header.createDiv({ cls: 'agy-header-actions' });
 
@@ -656,22 +646,9 @@ export class AntigravityChatView extends ItemView {
 		this.setSendButtonState(false);
 		this.contextSentInSession = false;
 		this.includeContext = this.getSettings().autoAttachContext ?? true;
-		this.updateSessionBadge('');
 		this.clearMessages();
 		this.renderContextPill();
 		new Notice('Session reset.');
-	}
-
-	private updateSessionBadge(text: string): void {
-		if (this.sessionBadgeEl) {
-			if (text) {
-				this.sessionBadgeEl.setText(text);
-				this.sessionBadgeEl.setCssStyles({ display: 'inline-block' });
-			} else {
-				this.sessionBadgeEl.setText('');
-				this.sessionBadgeEl.setCssStyles({ display: 'none' });
-			}
-		}
 	}
 
 	public clearMessages(): void {
@@ -843,18 +820,12 @@ export class AntigravityChatView extends ItemView {
 					this.updateAssistantMessageContent(assistantMsgEl, accumulatedResponse);
 					this.scrollToBottom();
 				},
-				onConversationId: (id: string) => {
-					this.updateSessionBadge(`ID: ${id.slice(0, 6)}`);
-				},
-				onComplete: (fullText: string, convId?: string) => {
+				onComplete: (fullText: string) => {
 					this.isStreaming = false;
 					assistantMsg.isStreaming = false;
 					assistantMsg.content = fullText || accumulatedResponse;
 					this.updateAssistantMessageContent(assistantMsgEl, assistantMsg.content, true);
 					this.setSendButtonState(false);
-					if (convId) {
-						this.updateSessionBadge(`ID: ${convId.slice(0, 6)}`);
-					}
 					this.scrollToBottom();
 				},
 				onError: (errorMsg: string) => {

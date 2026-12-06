@@ -72,8 +72,11 @@ function migrateSettings(rawData: Record<string, unknown> | null): AiChatPluginS
 	if (rawData?.defaultMode && settings.providers.antigravity) {
 		settings.providers.antigravity.defaultMode = rawData.defaultMode;
 	}
-	if (rawData?.conversationId && settings.providers.antigravity) {
-		settings.providers.antigravity.conversationId = rawData.conversationId;
+
+	// Strip any legacy conversationId fields persisted before Path A
+	delete (settings as unknown as Record<string, unknown>).conversationId;
+	for (const provKey of Object.keys(settings.providers) as AiProviderId[]) {
+		delete (settings.providers[provKey] as unknown as Record<string, unknown>).conversationId;
 	}
 
 	return settings;
@@ -116,7 +119,8 @@ describe('Settings & Migration', () => {
 		assert.equal(migrated.providers.antigravity.selectedModel, 'gemini-3.1-pro');
 		assert.equal(migrated.providers.antigravity.modelEfforts['gemini-3.1-pro'], 'High');
 		assert.equal(migrated.providers.antigravity.extraCliFlags, '--verbose');
-		assert.equal(migrated.providers.antigravity.conversationId, 'legacy-conv-999');
+		assert.equal('conversationId' in migrated, false);
+		assert.equal('conversationId' in migrated.providers.antigravity, false);
 
 		// Ensure copilot and pi were also populated with defaults
 		assert.ok(migrated.providers.copilot);
@@ -147,7 +151,7 @@ describe('Settings & Migration', () => {
 		assert.equal(settings.activeProvider, 'pi');
 		assert.equal(settings.providers.pi.cliCommand, '/opt/homebrew/bin/pi');
 		assert.equal(settings.providers.pi.selectedModel, 'github-copilot/gpt-4o');
-		assert.equal(settings.providers.pi.conversationId, 'pi-123');
+		assert.equal('conversationId' in settings.providers.pi, false);
 
 		// Antigravity and Copilot should be added from defaults
 		assert.ok(settings.providers.antigravity);

@@ -109,7 +109,7 @@ claude-sonnet-4-6         Claude Sonnet 4.6 (Thinking)
 			assert.equal(flash.effortModelMap['high'], 'gemini-3.8-flash-high');
 		});
 
-		test('E2E: sendPrompt streams tokens, captures conversationId, and resumes session', async () => {
+		test('E2E: sendPrompt streams tokens without scraping conversationId', async () => {
 			let currentProc: MockProcess | null = null;
 			const mockSpawner = ((command: string, args: string[]) => {
 				currentProc = createMockProcess();
@@ -119,12 +119,10 @@ claude-sonnet-4-6         Claude Sonnet 4.6 (Thinking)
 			const { service, settings } = createService({ activeProvider: 'antigravity' }, mockSpawner);
 
 			let capturedTokens = '';
-			let capturedConvId = '';
 			let completed = false;
 
 			const callbacks: CliStreamCallbacks = {
 				onToken: (tok) => { capturedTokens += tok; },
-				onConversationId: (id) => { capturedConvId = id; },
 				onComplete: () => { completed = true; }
 			};
 
@@ -132,14 +130,13 @@ claude-sonnet-4-6         Claude Sonnet 4.6 (Thinking)
 			const turn1Promise = service.sendPrompt('Analyze this concept', callbacks);
 			assert.ok(currentProc);
 
-			// Emit response chunk containing conversation id header
+			// Emit response chunk containing conversation-like text (should not be scraped or persisted)
 			currentProc!.stdout.emit('data', Buffer.from('conversation: agy-session-001\nHere is your'));
 			currentProc!.stdout.emit('data', Buffer.from(' analysis of the concept.'));
 			currentProc!.emit('close', 0, null);
 			await turn1Promise;
 
-			assert.equal(capturedConvId, 'agy-session-001');
-			assert.equal(service.getConversationId(), 'agy-session-001');
+			assert.equal('conversationId' in settings.providers.antigravity, false);
 			assert.ok(capturedTokens.includes('Here is your analysis'));
 			assert.equal(completed, true);
 
@@ -147,7 +144,6 @@ claude-sonnet-4-6         Claude Sonnet 4.6 (Thinking)
 			const agyConfig = settings.providers.antigravity;
 			const turn2Args = service.buildPromptArgs('antigravity', agyConfig, 'Next question');
 			assert.ok(!turn2Args.includes('--conversation'));
-			assert.ok(!turn2Args.includes('agy-session-001'));
 			assert.equal(turn2Args[0], '-p');
 			assert.equal(turn2Args[1], 'Next question');
 		});
@@ -211,8 +207,7 @@ Unavailable models
 			const { service, settings } = createService({ activeProvider: 'copilot' });
 			const copilotConfig = {
 				...settings.providers.copilot,
-				selectedModel: 'auto',
-				conversationId: 'copilot-thread-789'
+				selectedModel: 'auto'
 			};
 			const args = service.buildPromptArgs('copilot', copilotConfig, 'Explain closures in JS');
 			assert.equal(args[0], '-p');
@@ -340,7 +335,7 @@ ollama           qwen2.5-coder:1.5b                 4096      2048       no
 			currentProc!.emit('close', 0, null);
 			await sendPromise;
 
-			assert.equal(service.getConversationId(), 'pi-sess-555');
+			assert.equal('conversationId' in settings.providers.pi, false);
 			assert.ok(capturedTokens.includes('Note summary complete'));
 		});
 	});
@@ -411,11 +406,9 @@ ollama           qwen2.5-coder:1.5b                 4096      2048       no
 				return currentProc as any;
 			}) as any;
 
-			const { service } = createService({ activeProvider: 'claude' }, mockSpawner);
-			let convId = '';
+			const { service, settings } = createService({ activeProvider: 'claude' }, mockSpawner);
 			let tokens = '';
 			const callbacks: CliStreamCallbacks = {
-				onConversationId: (id) => { convId = id; },
 				onToken: (tok) => { tokens += tok; }
 			};
 
@@ -426,8 +419,7 @@ ollama           qwen2.5-coder:1.5b                 4096      2048       no
 			currentProc!.emit('close', 0, null);
 			await sendPromise;
 
-			assert.equal(convId, 'c1a0de-4444-9999-session');
-			assert.equal(service.getConversationId(), 'c1a0de-4444-9999-session');
+			assert.equal('conversationId' in settings.providers.claude, false);
 			assert.ok(tokens.includes('Component code here'));
 		});
 
@@ -473,8 +465,7 @@ ollama           qwen2.5-coder:1.5b                 4096      2048       no
 			const codexConfig = {
 				...settings.providers.codex,
 				selectedModel: 'gpt-6-luna',
-				modelEfforts: { 'gpt-6-luna': 'High' },
-				conversationId: 'codex-th-123456'
+				modelEfforts: { 'gpt-6-luna': 'High' }
 			};
 			const args = service.buildPromptArgs('codex', codexConfig, 'Analyze data', {
 				attachedFiles: [pkgPath]
@@ -496,21 +487,19 @@ ollama           qwen2.5-coder:1.5b                 4096      2048       no
 			assert.equal(args[args.length - 1], '-');
 		});
 
-		test('E2E: JSONL event stream parsing extracts thread_id and agent_message text cleanly', async () => {
+		test('E2E: JSONL event stream parsing ignores thread.started and extracts agent_message text cleanly', async () => {
 			let currentProc: MockProcess | null = null;
 			const mockSpawner = (() => {
 				currentProc = createMockProcess();
 				return currentProc as any;
 			}) as any;
 
-			const { service } = createService({ activeProvider: 'codex' }, mockSpawner);
+			const { service, settings } = createService({ activeProvider: 'codex' }, mockSpawner);
 			let capturedTokens = '';
-			let capturedThreadId = '';
 			let finalResult = '';
 
 			const callbacks: CliStreamCallbacks = {
 				onToken: (tok) => { capturedTokens += tok; },
-				onConversationId: (id) => { capturedThreadId = id; },
 				onComplete: (full) => { finalResult = full; }
 			};
 
@@ -527,8 +516,7 @@ ollama           qwen2.5-coder:1.5b                 4096      2048       no
 			currentProc!.emit('close', 0, null);
 			await sendPromise;
 
-			assert.equal(capturedThreadId, '01a1dc3a-7777-8888-9999');
-			assert.equal(service.getConversationId(), '01a1dc3a-7777-8888-9999');
+			assert.equal('conversationId' in settings.providers.codex, false);
 			assert.equal(capturedTokens, 'Here is the test result.');
 			assert.equal(finalResult, 'Here is the test result.');
 		});
@@ -758,46 +746,37 @@ ollama           qwen2.5-coder:1.5b                 4096      2048       no
 
 			// 1. Antigravity
 			const agyArgs = service.buildPromptArgs('antigravity', {
-				...settings.providers.antigravity,
-				conversationId: 'agy-old-session'
+				...settings.providers.antigravity
 			}, 'Hello Agy');
 			assert.ok(!agyArgs.includes('--conversation'));
-			assert.ok(!agyArgs.includes('agy-old-session'));
 			assert.equal(agyArgs[0], '-p');
 
 			// 2. Copilot
 			const copilotArgs = service.buildPromptArgs('copilot', {
-				...settings.providers.copilot,
-				conversationId: 'copilot-old-session'
+				...settings.providers.copilot
 			}, 'Hello Copilot');
 			assert.ok(!copilotArgs.some(a => a.startsWith('--resume=')));
 			assert.equal(copilotArgs[0], '-p');
 
 			// 3. Pi
 			const piArgs = service.buildPromptArgs('pi', {
-				...settings.providers.pi,
-				conversationId: 'pi-old-session'
+				...settings.providers.pi
 			}, 'Hello Pi');
 			assert.ok(!piArgs.includes('--session'));
-			assert.ok(!piArgs.includes('pi-old-session'));
 			assert.equal(piArgs[0], '-p');
 
 			// 4. Claude
 			const claudeArgs = service.buildPromptArgs('claude', {
-				...settings.providers.claude,
-				conversationId: 'claude-old-session'
+				...settings.providers.claude
 			}, 'Hello Claude');
 			assert.ok(!claudeArgs.includes('--resume'));
-			assert.ok(!claudeArgs.includes('claude-old-session'));
 			assert.equal(claudeArgs[0], '-p');
 
 			// 5. Codex
 			const codexArgs = service.buildPromptArgs('codex', {
-				...settings.providers.codex,
-				conversationId: 'codex-old-session'
+				...settings.providers.codex
 			}, 'Hello Codex');
 			assert.ok(!codexArgs.includes('resume'));
-			assert.ok(!codexArgs.includes('codex-old-session'));
 			assert.equal(codexArgs[0], 'exec');
 			assert.ok(codexArgs.includes('--color'));
 			assert.ok(codexArgs.includes('never'));
