@@ -212,6 +212,10 @@ export default class AntigravityPlugin extends Plugin {
 			}
 		}
 
+		if (!(this.settings.activeProvider in DEFAULT_PROVIDER_CONFIGS)) {
+			this.settings.activeProvider = 'antigravity';
+		}
+
 		// Ensure copilot provider has 'auto' available and valid selectedModel
 		if (this.settings.providers.copilot) {
 			const copilotConfig = this.settings.providers.copilot;
