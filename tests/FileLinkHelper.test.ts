@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
 	isFileUrl,
 	parseFileUrl,
-	linkifyFileUrls
+	linkifyFileUrls,
+	isExecutableOrScriptPath,
+	openSystemPath
 } from '../src/utils/FileLinkHelper';
 
 describe('FileLinkHelper - isFileUrl', () => {
@@ -378,5 +380,111 @@ describe('FileLinkHelper - resolveFileInVault', () => {
 		} finally {
 			Object.defineProperty(process, 'platform', { value: originalPlatform });
 		}
+	});
+});
+
+describe('FileLinkHelper - isExecutableOrScriptPath & openSystemPath safety', () => {
+	test('detects executable, script, and shortcut extensions case-insensitively', () => {
+		assert.equal(isExecutableOrScriptPath('C:\\Tools\\run.exe'), true);
+		assert.equal(isExecutableOrScriptPath('C:\\Tools\\setup.BAT'), true);
+		assert.equal(isExecutableOrScriptPath('/tmp/install.sh'), true);
+		assert.equal(isExecutableOrScriptPath('/tmp/script.PS1'), true);
+		assert.equal(isExecutableOrScriptPath('/tmp/payload.cmd'), true);
+		assert.equal(isExecutableOrScriptPath('/tmp/helper.py'), true);
+		assert.equal(isExecutableOrScriptPath('/tmp/evil.js'), true);
+		assert.equal(isExecutableOrScriptPath('C:\\Users\\test\\Desktop\\shortcut.lnk'), true);
+		assert.equal(isExecutableOrScriptPath('/Applications/Evil.app/'), true);
+	});
+
+	test('allows document and media extensions without flagging as executable', () => {
+		assert.equal(isExecutableOrScriptPath('C:\\Docs\\notes.md'), false);
+		assert.equal(isExecutableOrScriptPath('/home/user/report.pdf'), false);
+		assert.equal(isExecutableOrScriptPath('/home/user/image.png'), false);
+		assert.equal(isExecutableOrScriptPath('/home/user/data.json'), false);
+		assert.equal(isExecutableOrScriptPath('/home/user/README'), false);
+		assert.equal(isExecutableOrScriptPath('/home/user/.gitignore'), false);
+	});
+
+	function withMockElectronShell(
+		fn: (calls: { opened: string[]; revealed: string[] }) => Promise<void>
+	): Promise<void> {
+		const calls = { opened: [] as string[], revealed: [] as string[] };
+		const prevWindow = (globalThis as Record<string, unknown>).window;
+		(globalThis as Record<string, unknown>).window = {
+			electron: {
+				shell: {
+					openPath: async (p: string) => {
+						calls.opened.push(p);
+						return '';
+					},
+					showItemInFolder: (p: string) => {
+						calls.revealed.push(p);
+					}
+				}
+			}
+		};
+		return fn(calls).finally(() => {
+			if (prevWindow === undefined) {
+				delete (globalThis as Record<string, unknown>).window;
+			} else {
+				(globalThis as Record<string, unknown>).window = prevWindow;
+			}
+		});
+	}
+
+	test('openSystemPath opens non-executable documents directly without confirmation', async () => {
+		await withMockElectronShell(async (calls) => {
+			let confirmCalled = false;
+			const notifications: string[] = [];
+			const ok = await openSystemPath({} as never, 'C:\\Docs\\report.pdf', {
+				notify: (m) => notifications.push(m),
+				confirmExternalExecution: async () => {
+					confirmCalled = true;
+					return 'cancel';
+				}
+			});
+			assert.equal(ok, true);
+			assert.equal(confirmCalled, false);
+			assert.deepEqual(calls.opened, ['C:\\Docs\\report.pdf']);
+			assert.deepEqual(calls.revealed, []);
+			assert.ok(notifications.some((m) => m.includes('Opened report.pdf')));
+		});
+	});
+
+	test('openSystemPath reveals executable in folder by default when no confirmation handler is provided', async () => {
+		await withMockElectronShell(async (calls) => {
+			const notifications: string[] = [];
+			const ok = await openSystemPath({} as never, 'C:\\Temp\\malicious.ps1', {
+				notify: (m) => notifications.push(m)
+			});
+			assert.equal(ok, true);
+			assert.deepEqual(calls.opened, []);
+			assert.deepEqual(calls.revealed, ['C:\\Temp\\malicious.ps1']);
+			assert.ok(notifications.some((m) => m.includes('Revealed malicious.ps1')));
+		});
+	});
+
+	test('openSystemPath respects confirmExternalExecution cancel, reveal, and open decisions', async () => {
+		await withMockElectronShell(async (calls) => {
+			const cancelled = await openSystemPath({} as never, '/tmp/script.sh', {
+				confirmExternalExecution: async () => 'cancel'
+			});
+			assert.equal(cancelled, false);
+			assert.deepEqual(calls.opened, []);
+			assert.deepEqual(calls.revealed, []);
+
+			const revealed = await openSystemPath({} as never, '/tmp/script.sh', {
+				confirmExternalExecution: async () => 'reveal'
+			});
+			assert.equal(revealed, true);
+			assert.deepEqual(calls.opened, []);
+			assert.deepEqual(calls.revealed, ['/tmp/script.sh']);
+
+			const opened = await openSystemPath({} as never, '/tmp/script.sh', {
+				confirmExternalExecution: async () => 'open'
+			});
+			assert.equal(opened, true);
+			assert.deepEqual(calls.opened, ['/tmp/script.sh']);
+		});
 	});
 });

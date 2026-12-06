@@ -208,7 +208,10 @@ Unavailable models
 		});
 
 		test('E2E: sendPrompt builds copilot flags and handles session resumption', () => {
-			const { service, settings } = createService({ activeProvider: 'copilot' });
+			const { service, settings } = createService({
+				activeProvider: 'copilot',
+				hasAcceptedProcessExecutionDisclaimer: true
+			});
 			const copilotConfig = {
 				...settings.providers.copilot,
 				selectedModel: 'auto',
@@ -364,7 +367,10 @@ ollama           qwen2.5-coder:1.5b                 4096      2048       no
 		});
 
 		test('E2E: buildPromptArgs formats -p, output-format text, permissions, and directory add-dir', () => {
-			const { service, settings } = createService({ activeProvider: 'claude' });
+			const { service, settings } = createService({
+				activeProvider: 'claude',
+				hasAcceptedProcessExecutionDisclaimer: true
+			});
 			const pkgPath = path.resolve('package.json');
 			const args = service.buildPromptArgs('claude', settings.providers.claude, 'Refactor module', {
 				attachedFiles: [pkgPath]
