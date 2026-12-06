@@ -91,6 +91,10 @@ describe('DictationService - Unit & Helper Tests', () => {
 			buildSttArgs('', '/tmp/test.webm'),
 			['/tmp/test.webm']
 		);
+		assert.deepEqual(
+			buildSttArgs('--model "C:\\Program Files (x86)\\whisper\\ggml.bin" -f {file}', '/tmp/test.webm'),
+			['--model', 'C:\\Program Files (x86)\\whisper\\ggml.bin', '-f', '/tmp/test.webm']
+		);
 	});
 
 	test('resolveSttExecution builds native and WSL commands and validates inputs', () => {
@@ -101,12 +105,25 @@ describe('DictationService - Unit & Helper Tests', () => {
 		assert.equal(nativeExec.command, 'whisper-cli');
 		assert.deepEqual(nativeExec.args, ['-f', '/tmp/clip.webm', '-nt']);
 
-		const wslExec = resolveSttExecution(
+		const wslDefaultExec = resolveSttExecution(
 			{ sttCliCommand: 'whisper-cli', sttCliArgs: '-f {file}', sttUseWsl: true },
 			'C:\\Temp\\clip.webm'
 		);
-		assert.equal(wslExec.command, 'wsl');
-		assert.deepEqual(wslExec.args, ['-d', 'Ubuntu', '--', 'whisper-cli', '-f', '/mnt/c/Temp/clip.webm']);
+		assert.equal(wslDefaultExec.command, 'wsl');
+		assert.deepEqual(wslDefaultExec.args, ['--', 'whisper-cli', '-f', '/mnt/c/Temp/clip.webm']);
+
+		const wslDistroExec = resolveSttExecution(
+			{ sttCliCommand: 'whisper-cli', sttCliArgs: '-f {file}', sttUseWsl: true, sttWslDistro: 'Debian' },
+			'C:\\Temp\\clip.webm'
+		);
+		assert.equal(wslDistroExec.command, 'wsl');
+		assert.deepEqual(wslDistroExec.args, ['-d', 'Debian', '--', 'whisper-cli', '-f', '/mnt/c/Temp/clip.webm']);
+
+		const quotedPathExec = resolveSttExecution(
+			{ sttCliCommand: 'whisper-cli', sttCliArgs: '--model "C:\\Program Files (x86)\\ggml.bin" -f {file}', sttUseWsl: false },
+			'/tmp/clip.webm'
+		);
+		assert.deepEqual(quotedPathExec.args, ['--model', 'C:\\Program Files (x86)\\ggml.bin', '-f', '/tmp/clip.webm']);
 
 		assert.throws(
 			() => resolveSttExecution({ sttCliCommand: '   ', sttCliArgs: '{file}', sttUseWsl: false }, '/tmp/a.webm'),
@@ -117,8 +134,24 @@ describe('DictationService - Unit & Helper Tests', () => {
 			/Invalid characters/
 		);
 		assert.throws(
+			() => resolveSttExecution({ sttCliCommand: 'whisper %COMSPEC%', sttCliArgs: '{file}', sttUseWsl: false }, '/tmp/a.webm'),
+			/Invalid characters/
+		);
+		assert.throws(
+			() => resolveSttExecution({ sttCliCommand: 'whisper\nwhoami', sttCliArgs: '{file}', sttUseWsl: false }, '/tmp/a.webm'),
+			/Invalid characters/
+		);
+		assert.throws(
 			() => resolveSttExecution({ sttCliCommand: 'whisper', sttCliArgs: '{file} && whoami', sttUseWsl: false }, '/tmp/a.webm'),
 			/Invalid shell metacharacters/
+		);
+		assert.throws(
+			() => resolveSttExecution({ sttCliCommand: 'whisper', sttCliArgs: '{file} %PATH%', sttUseWsl: false }, '/tmp/a.webm'),
+			/Invalid shell metacharacters/
+		);
+		assert.throws(
+			() => resolveSttExecution({ sttCliCommand: 'whisper', sttCliArgs: '--model "unclosed {file}', sttUseWsl: false }, '/tmp/a.webm'),
+			/Unclosed quote/
 		);
 	});
 
@@ -370,7 +403,7 @@ describe('DictationService - Real Child Process E2E', () => {
 			() =>
 				service.transcribeBuffer(payload, 'wav', {
 					sttCliCommand: process.execPath,
-					sttCliArgs: '-e process.exit(1) {file}',
+					sttCliArgs: '-e "process.exit(1)" {file}',
 					sttUseWsl: false
 				}),
 			/Local STT CLI failed/

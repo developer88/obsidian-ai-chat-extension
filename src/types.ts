@@ -1,4 +1,4 @@
-export type AiProviderId = 'antigravity' | 'copilot' | 'pi' | 'claude' | 'codex' | 'custom';
+export type AiProviderId = 'antigravity' | 'copilot' | 'pi' | 'claude' | 'codex';
 export type DictationMode = 'os' | 'local-cli';
 
 export interface ModelDefinition {
@@ -22,6 +22,7 @@ export interface ProviderConfig {
 	enabled: boolean;
 	cliCommand: string;
 	useWsl: boolean;
+	wslDistro?: string;
 	extraCliFlags: string;
 	selectedModel: string;
 	modelEfforts: Record<string, string>;
@@ -29,7 +30,6 @@ export interface ProviderConfig {
 	lastRetrieved?: number;
 	defaultMode: string;
 	conversationId: string | null;
-	promptTemplate?: string;
 }
 
 export const ANTIGRAVITY_MODELS: ModelDefinition[] = [
@@ -234,10 +234,6 @@ export const PROVIDER_METADATA: Record<AiProviderId, { name: string; defaultCmd:
 	codex: {
 		name: 'OpenAI Codex',
 		defaultCmd: 'codex'
-	},
-	custom: {
-		name: 'Custom CLI',
-		defaultCmd: 'super-ai'
 	}
 };
 
@@ -258,6 +254,7 @@ export interface AiChatPluginSettings {
 	sttCliCommand: string;
 	sttCliArgs: string;
 	sttUseWsl: boolean;
+	sttWslDistro?: string;
 
 	// Legacy backward-compatibility fields (migrated to active provider)
 	cliCommand?: string;
@@ -352,20 +349,6 @@ export const DEFAULT_PROVIDER_CONFIGS: Record<AiProviderId, ProviderConfig> = {
 		cachedModels: CODEX_DEFAULT_MODELS,
 		defaultMode: '',
 		conversationId: null
-	},
-	custom: {
-		id: 'custom',
-		name: 'Custom CLI',
-		enabled: false,
-		cliCommand: 'super-ai',
-		useWsl: false,
-		extraCliFlags: '',
-		selectedModel: '',
-		modelEfforts: {},
-		cachedModels: [],
-		defaultMode: '',
-		conversationId: null,
-		promptTemplate: 'tell {prompt}'
 	}
 };
 
@@ -376,6 +359,7 @@ export function cloneProviderConfig(config: ProviderConfig): ProviderConfig {
 		enabled: config.enabled ?? false,
 		cliCommand: config.cliCommand,
 		useWsl: config.useWsl,
+		wslDistro: config.wslDistro,
 		extraCliFlags: config.extraCliFlags,
 		selectedModel: config.selectedModel,
 		modelEfforts: { ...config.modelEfforts },
@@ -388,8 +372,7 @@ export function cloneProviderConfig(config: ProviderConfig): ProviderConfig {
 		})),
 		lastRetrieved: config.lastRetrieved,
 		defaultMode: config.defaultMode,
-		conversationId: config.conversationId,
-		promptTemplate: config.promptTemplate
+		conversationId: config.conversationId
 	};
 }
 
@@ -399,8 +382,7 @@ export function cloneDefaultProviderConfigs(): Record<AiProviderId, ProviderConf
 		copilot: cloneProviderConfig(DEFAULT_PROVIDER_CONFIGS.copilot),
 		pi: cloneProviderConfig(DEFAULT_PROVIDER_CONFIGS.pi),
 		claude: cloneProviderConfig(DEFAULT_PROVIDER_CONFIGS.claude),
-		codex: cloneProviderConfig(DEFAULT_PROVIDER_CONFIGS.codex),
-		custom: cloneProviderConfig(DEFAULT_PROVIDER_CONFIGS.custom)
+		codex: cloneProviderConfig(DEFAULT_PROVIDER_CONFIGS.codex)
 	};
 }
 
@@ -419,7 +401,8 @@ export const DEFAULT_SETTINGS: AiChatPluginSettings = {
 	dictationMode: 'os',
 	sttCliCommand: '',
 	sttCliArgs: '{file}',
-	sttUseWsl: false
+	sttUseWsl: false,
+	sttWslDistro: ''
 };
 
 export type MessageRole = 'user' | 'assistant' | 'system' | 'error';

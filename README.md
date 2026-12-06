@@ -1,6 +1,6 @@
 # Sidecar AI
 
-A native, privacy-first AI chat companion for **Obsidian** powered directly by your authenticated local CLI tools: **Google Antigravity** (`agy`), **GitHub Copilot** (`copilot`), **Pi Coding Agent** (`pi`), **Claude Code** (`claude`), **OpenAI Codex** (`codex`), or any **Custom CLI** with **zero API keys, proxies, or per-token charges**.
+A native, privacy-first AI chat companion for **Obsidian** powered directly by your authenticated local CLI tools: **Google Antigravity** (`agy`), **GitHub Copilot** (`copilot`), **Pi Coding Agent** (`pi`), **Claude Code** (`claude`), and **OpenAI Codex** (`codex`) with **zero API keys, proxies, or per-token charges**.
 
 ![Sidecar AI in Obsidian](images/screenshot.png)
 
@@ -10,7 +10,7 @@ A native, privacy-first AI chat companion for **Obsidian** powered directly by y
 
 Most AI plugins for Obsidian require you to manage paid third-party API tokens, configure proxies, or paste secret keys into plugin settings.
 
-**Sidecar AI** bridges your vault directly to the command-line agents already running on your machine. It utilizes your existing subscriptions (**Google AI subscriptions**, **GitHub Copilot**, **Pi Coding Agent**, **Claude Code**, **OpenAI Codex**, or your own custom agent scripts) in a native sidebar designed to match Obsidian's interface.
+**Sidecar AI** bridges your vault directly to the command-line agents already running on your machine. It utilizes your existing subscriptions (**Google AI subscriptions**, **GitHub Copilot**, **Pi Coding Agent**, **Claude Code**, and **OpenAI Codex**) in a native sidebar designed to match Obsidian's interface.
 
 ---
 
@@ -23,7 +23,6 @@ Most AI plugins for Obsidian require you to manage paid third-party API tokens, 
    - **Pi Coding Agent**: install via `npm install -g @earendil-works/pi-coding-agent` and run `pi`.
    - **Claude Code**: run `claude` (or install via Anthropic / npm) and authenticate.
    - **OpenAI Codex**: install via `npm install -g @openai/codex` and run `codex login`.
-   - **Custom CLI**: have your custom binary (e.g. `super-ai`) available in your terminal or PATH.
 3. **Open Sidecar AI**:
    - Click the **Sidecar AI bot icon** in the left ribbon, or
    - Press `Ctrl/Cmd + P` and select `Sidecar AI: Open chat sidebar`.
@@ -41,7 +40,6 @@ Most AI plugins for Obsidian require you to manage paid third-party API tokens, 
 | **Pi Coding Agent** | `pi` | Local Ollama / Google Providers | Dynamic discovery of Google and local Ollama models with Thinking controls (`Off`, `Low`, `Medium`, `High`, `Max`) |
 | **Claude Code** | `claude` | Anthropic Subscription / OAuth | Dynamic model aliases (`sonnet`, `opus`, `haiku`) with reasoning effort controls |
 | **OpenAI Codex** | `codex` | OpenAI Subscription / OAuth | Dynamic model discovery via `~/.codex/models_cache.json` (`GPT-6-Luna`, `GPT-5.6-Luna`, `GPT-5.6-Terra`) with reasoning effort levels |
-| **Custom CLI** | Configurable (e.g. `super-ai`) | Local binary / Custom script | Any CLI agent using arguments template (e.g. `super-ai tell "<prompt>"`) |
 
 ---
 
@@ -54,7 +52,6 @@ Most AI plugins for Obsidian require you to manage paid third-party API tokens, 
 * 🖱️ **File Link Context Menu**: Right-click any file link in chat to **Open file**, **Open in new tab**, **Reveal in system folder** (Windows Explorer / macOS Finder), **Copy file path**, or **Copy link address**.
 * 📝 **Full Text Selection & Context Actions**: Select any text across messages and code blocks. Right-click selected text or full messages to **Copy** or **Insert into note** at the current cursor position.
 * 📋 **Message & Code Action Buttons**: 1-click header buttons to copy entire user prompts or assistant responses, insert responses directly into your active note, and copy individual code snippets.
-* 🛠️ **Custom CLI & Agent Support**: Plug in any custom coding agent or local CLI with configurable arguments templates (e.g. `tell {prompt}`).
 * 🌐 **Cross-Platform & WSL Support**: Native execution on Windows, macOS, Linux, and Windows Subsystem for Linux (`wsl`).
 * 🎯 **Unified Model & Reasoning Switcher**: A single fuzzy-search modal accessible from the chat header, command palette, and plugin settings to switch providers, models, and reasoning effort levels on the fly.
 * 📄 **Active Note & Selection Tracking**: Automatically references your currently focused note path (`The context: "<path>":`) and text selection as context.
@@ -95,7 +92,7 @@ Each provider card (`Google Antigravity`, `GitHub Copilot`, `Pi Coding Agent`, `
 | **Enable provider** | `false` *(off by default)* | Activate this provider for chat sessions and model selection. |
 | **CLI command or path** | `agy` / `copilot` / `pi` / `claude` / `codex` | Executable command name or absolute path for the CLI. |
 | **Run in WSL** | `false` | *(Windows only)* Enable if the CLI is installed inside Ubuntu/WSL. |
-| **Extra CLI flags** | *(empty / recommended defaults)* | Custom arguments passed on each invocation (e.g. `--thinking high`, `--allow-all-tools`, `--dangerously-skip-permissions`). |
+| **Extra CLI flags** | *(empty / recommended defaults)* | Custom arguments passed on each invocation (e.g. `--thinking high`, `--verbose`). |
 | **Discovered models** | *(Dynamic)* | View discovered models and click **Retrieve from CLI** to query the CLI on demand. |
 
 > **Smart Model Discovery Cache & Auto-Refresh**:
@@ -112,7 +109,7 @@ Each provider card (`Google Antigravity`, `GitHub Copilot`, `Pi Coding Agent`, `
 | **Context scope** | `Single file` | Choose whether to attach a single file or a whole folder. |
 | **Context path** | *(empty)* | Vault path to the context file or folder. Defaults to active note or folder if blank. |
 | **Auto-scroll chat** | `true` | Automatically scrolls the chat container as responses stream in. |
-| **Local process execution permission** | `false` | Acknowledge that Sidecar AI spawns local CLI processes without API keys. |
+| **Local process execution permission** | `false` | Allow Sidecar AI to spawn local CLI processes without API keys and pass non-interactive auto-approval flags (`--dangerously-skip-permissions` / `--allow-all-tools`) for supported CLIs. |
 
 ---
 
@@ -125,6 +122,9 @@ Sidecar AI is designed with a privacy-first, zero-telemetry architecture complyi
   - **No Shell Interpreter (`shell: false`)**: All process executions enforce `shell: false` to eliminate command injection vectors. Arguments are passed as structured arrays directly to the target executable.
   - **Input Sanitization**: User commands and paths are verified and sanitized against shell metacharacters (`;&|`$<>` etc.).
   - **User-Managed Binaries**: Spawns local CLI processes solely to communicate with your user-installed and authenticated AI CLI tools (`agy`, `copilot`, `pi`, `claude`, `codex`). No remote binaries or external scripts are downloaded or executed.
+  - **Explicit Permission Consent**: Non-interactive tool/file/shell auto-approval flags (`--dangerously-skip-permissions` for Antigravity and Claude Code, `--allow-all-tools` for GitHub Copilot) are only passed after you explicitly accept the **Local process execution permission** prompt (or toggle it on in Settings).
+- **External `file://` Link Safety**:
+  - Links pointing inside your vault open directly in Obsidian. Links to external executables or scripts (e.g., `.exe`, `.bat`, `.cmd`, `.ps1`, `.sh`) require explicit confirmation before launching and default to revealing the file in your system file manager.
 - **Filesystem Access**:
   - **Vault Files (`app.vault`)**: All note attachments and active context paths are verified and handled via Obsidian's native `app.vault` and `DataAdapter` APIs.
   - **External Configuration Checks**: Direct filesystem access is strictly **read-only** (`existsSync`, `readFileSync`) and scoped exclusively to detecting local CLI tool installations (e.g. `~/.pi/agent/bin/pi.cmd`) and reading user configuration files (e.g. `~/.codex/config.toml`). The plugin **never writes** to the filesystem outside of the vault.

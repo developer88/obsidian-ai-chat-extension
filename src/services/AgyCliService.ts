@@ -18,6 +18,13 @@ import {
 	DEFAULT_PROVIDER_CONFIGS,
 	PROVIDER_METADATA
 } from '../types';
+import {
+	DANGEROUS_CLI_COMMAND_REGEX,
+	DANGEROUS_UNQUOTED_ARG_CHARS_REGEX,
+	escapeCmdExeArg,
+	parseAndValidateCliArgs,
+	sanitizeWslDistro
+} from '../utils/cliArgs';
 
 export interface HistoryTurn {
 	role: 'user' | 'assistant';
@@ -216,37 +223,12 @@ export class AgyCliService {
 
 	public static sanitizeCliCommand(rawCmd: string, defaultCmd: string): string {
 		const trimmed = (rawCmd || defaultCmd).trim();
-		// Disallow dangerous shell metacharacters that could enable command chaining
-		if (/[;&|`$<>]/.test(trimmed)) {
+		// Disallow dangerous shell metacharacters that could enable command chaining or cmd.exe parsing
+		if (DANGEROUS_CLI_COMMAND_REGEX.test(trimmed)) {
 			console.warn(`[Sidecar AI] Dangerous shell metacharacters detected in CLI command: "${trimmed}". Falling back to default.`);
 			return defaultCmd;
 		}
 		return trimmed;
-	}
-
-	public static buildCustomCliArgs(template: string | undefined, prompt: string): string[] {
-		const rawTemplate = template?.trim() || 'tell {prompt}';
-		const args: string[] = [];
-
-		if (rawTemplate.includes('{prompt}')) {
-			const parts = rawTemplate.split(/\s+/);
-			for (const part of parts) {
-				if (part === '{prompt}') {
-					args.push(prompt);
-				} else if (part.includes('{prompt}')) {
-					args.push(part.replace('{prompt}', prompt));
-				} else {
-					args.push(part);
-				}
-			}
-		} else {
-			if (rawTemplate.length > 0) {
-				args.push(...rawTemplate.split(/\s+/));
-			}
-			args.push(prompt);
-		}
-
-		return args;
 	}
 
 	public static getSpawnEnvironment(): NodeJS.ProcessEnv {
@@ -258,6 +240,19 @@ export class AgyCliService {
 		});
 
 		const home = getUserHomeDir();
+
+		// Normalize PATH casing: on Windows, process.env often has `Path` instead of `PATH`.
+		// Copying into a plain object and assigning `env.PATH` would leave both `Path` and `PATH` keys.
+		let currentPath = '';
+		for (const key of Object.keys(env)) {
+			if (key.toUpperCase() === 'PATH') {
+				const val = env[key];
+				if (!currentPath && val) {
+					currentPath = val;
+				}
+				delete env[key];
+			}
+		}
 
 		// On macOS/Linux GUI apps (like Obsidian launched via Finder/Dock), PATH often lacks Homebrew and user binaries.
 		// Prepend standard binary paths so node, pi, agy, copilot can be located by /usr/bin/env shebangs.
@@ -275,7 +270,6 @@ export class AgyCliService {
 				'/usr/sbin',
 				'/sbin'
 			].filter(Boolean);
-			const currentPath = env.PATH || env.Path || '';
 			const currentSegments = currentPath.split(':').filter(Boolean);
 			for (const p of extraPaths) {
 				if (!currentSegments.includes(p)) {
@@ -301,7 +295,6 @@ export class AgyCliService {
 				appData ? path.win32.join(appData, 'npm') : ''
 			].filter(Boolean);
 
-			const currentPath = env.PATH || env.Path || '';
 			const currentSegments = currentPath.split(';').filter(Boolean);
 			for (const p of winExtraPaths) {
 				if (!currentSegments.some(s => s.toLowerCase() === p.toLowerCase())) {
@@ -309,6 +302,8 @@ export class AgyCliService {
 				}
 			}
 			env.PATH = currentSegments.join(';');
+		} else if (currentPath) {
+			env.PATH = currentPath;
 		}
 		return env;
 	}
@@ -322,7 +317,11 @@ export class AgyCliService {
 		const rawCmd = AgyCliService.sanitizeCliCommand(config.cliCommand, defaultCmd);
 
 		if (config.useWsl) {
-			const prefixArgs = ['-d', 'Ubuntu'];
+			const prefixArgs: string[] = [];
+			const distro = sanitizeWslDistro(config.wslDistro);
+			if (distro) {
+				prefixArgs.push('-d', distro);
+			}
 			if (vaultPath) {
 				prefixArgs.push('--cd', this.toWslPath(vaultPath));
 			}
@@ -366,7 +365,6 @@ export class AgyCliService {
 			if (
 				targetProvider === 'pi' ||
 				targetProvider === 'codex' ||
-				targetProvider === 'custom' ||
 				rawCmd.toLowerCase() === 'pi' ||
 				rawCmd.toLowerCase() === 'codex' ||
 				resolvedCmd.toLowerCase().endsWith('.cmd') ||
@@ -430,7 +428,7 @@ export class AgyCliService {
 		if (targetProvider === 'pi') {
 			return ['--list-models'];
 		}
-		if (targetProvider === 'claude' || targetProvider === 'codex' || targetProvider === 'custom') {
+		if (targetProvider === 'claude' || targetProvider === 'codex') {
 			return [];
 		}
 		return ['models'];
@@ -440,10 +438,6 @@ export class AgyCliService {
 		const settings = this.getSettings();
 		const targetProvider = providerId || settings.activeProvider || 'antigravity';
 		const config = (settings.providers && settings.providers[targetProvider]) || DEFAULT_PROVIDER_CONFIGS[targetProvider];
-
-		if (targetProvider === 'custom') {
-			return { loggedIn: true };
-		}
 
 		if (targetProvider === 'claude') {
 			try {
@@ -632,13 +626,6 @@ export class AgyCliService {
 		const targetProvider = providerId || settings.activeProvider || 'antigravity';
 		const config = (settings.providers && settings.providers[targetProvider]) || DEFAULT_PROVIDER_CONFIGS[targetProvider];
 
-		if (targetProvider === 'custom') {
-			return {
-				success: true,
-				models: [],
-				isFallback: false
-			};
-		}
 		if (targetProvider === 'claude') {
 			const auth = await this.checkAuthStatus('claude');
 			if (settings.providers?.[targetProvider]) {
@@ -1228,10 +1215,9 @@ export class AgyCliService {
 		options?: SendPromptOptions
 	): string[] {
 		const args: string[] = [];
+		const allowAutoApprove = Boolean(this.getSettings().hasAcceptedProcessExecutionDisclaimer);
 
-		if (providerId === 'custom') {
-			args.push(...AgyCliService.buildCustomCliArgs(config.promptTemplate, prompt));
-		} else if (providerId === 'pi') {
+		if (providerId === 'pi') {
 			// Pi Coding Agent uses -p (print/non-interactive mode) and reads the prompt from stdin.
 			// Passing prompt via stdin avoids Windows cmd.exe argument newline truncation and the 8191-char limit.
 			args.push('-p');
@@ -1257,7 +1243,9 @@ export class AgyCliService {
 			// Path A: Standalone execution; multi-turn history is provided by Obsidian via formatPromptWithHistory.
 			args.push('-p');
 			args.push('--output-format', 'text');
-			args.push('--dangerously-skip-permissions');
+			if (allowAutoApprove) {
+				args.push('--dangerously-skip-permissions');
+			}
 
 			if (config.selectedModel) {
 				args.push('--model', config.selectedModel);
@@ -1316,14 +1304,20 @@ export class AgyCliService {
 			// Pass '-' so codex reads instructions from stdin, avoiding Windows cmd.exe newline command truncation
 			args.push('-');
 		} else {
-			// Standard providers (Copilot, Antigravity) use -p <prompt>
+			// Standard providers (Copilot, Antigravity) use -p <prompt> on argv.
+			// CLI limitation: `agy -p` / `--print` in text mode requires the prompt as a flag argument
+			// (`flag needs an argument: -p`; `--input-format stream-json` requires `--output-format stream-json`),
+			// and `copilot -p, --prompt <text>` requires `<text>` as an option argument in non-interactive mode.
+			// Both are invoked directly without cmd.exe (via .exe or wsl), avoiding cmd.exe's 8,191-char limit.
 			// Path A: Standalone execution; multi-turn history is provided by Obsidian via formatPromptWithHistory.
 			args.push('-p', prompt);
 
 			if (providerId === 'copilot') {
 				// Copilot CLI flags
 				args.push('-s'); // Silent mode (only response)
-				args.push('--allow-all-tools'); // Allow tools non-interactively
+				if (allowAutoApprove) {
+					args.push('--allow-all-tools'); // Allow tools non-interactively
+				}
 				args.push('--output-format', 'text');
 
 				if (config.selectedModel && config.selectedModel !== 'auto') {
@@ -1334,7 +1328,9 @@ export class AgyCliService {
 			} else {
 				// Antigravity CLI flags
 				args.push('--output-format', 'text');
-				args.push('--dangerously-skip-permissions');
+				if (allowAutoApprove) {
+					args.push('--dangerously-skip-permissions');
+				}
 
 				if (config.selectedModel) {
 					const models = config.cachedModels && config.cachedModels.length > 0 ? config.cachedModels : ANTIGRAVITY_MODELS;
@@ -1352,14 +1348,23 @@ export class AgyCliService {
 		}
 
 		// Execution mode if specified
-		if (config.defaultMode && config.defaultMode.trim()) {
-			args.push(`--mode=${config.defaultMode.trim()}`);
+		const trimmedMode = config.defaultMode?.trim();
+		if (trimmedMode) {
+			if (DANGEROUS_UNQUOTED_ARG_CHARS_REGEX.test(trimmedMode) || /['"\s]/.test(trimmedMode)) {
+				console.warn(`[Sidecar AI] Invalid characters detected in defaultMode: "${trimmedMode}". Ignoring.`);
+			} else {
+				args.push(`--mode=${trimmedMode}`);
+			}
 		}
 
-		// Extra user flags
+		// Extra user flags (shell-style quoted tokenization + metacharacter validation)
 		if (config.extraCliFlags && config.extraCliFlags.trim()) {
-			const extra = config.extraCliFlags.trim().split(/\s+/);
-			args.push(...extra);
+			try {
+				const extra = parseAndValidateCliArgs(config.extraCliFlags);
+				args.push(...extra);
+			} catch (err) {
+				console.warn('[Sidecar AI] Invalid extraCliFlags ignored:', err instanceof Error ? err.message : String(err));
+			}
 		}
 
 		return args;
@@ -1379,8 +1384,11 @@ export class AgyCliService {
 		const args: string[] = [];
 
 		const { command, prefixArgs } = this.resolveExecution(config, providerId, vaultPath);
-		args.push(...prefixArgs);
-		args.push(...this.buildPromptArgs(providerId, config, prompt, options));
+		const promptArgs = this.buildPromptArgs(providerId, config, prompt, options);
+		const safePromptArgs = command === 'cmd.exe'
+			? promptArgs.map(arg => escapeCmdExeArg(arg))
+			: promptArgs;
+		args.push(...prefixArgs, ...safePromptArgs);
 
 		let fullResponse = '';
 		let errorOutput = '';

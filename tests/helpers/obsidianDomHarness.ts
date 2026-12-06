@@ -379,6 +379,10 @@ export function installObsidianDomHarness(): ObsidianDomTestContext {
 					btn.classList.add('mod-warning');
 					return api;
 				},
+				setDestructive() {
+					btn.classList.add('mod-warning');
+					return api;
+				},
 				setDisabled(disabled: boolean) {
 					btn.disabled = disabled;
 					return api;
