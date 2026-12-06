@@ -335,28 +335,12 @@ Unavailable models
 });
 
 describe('AgyCliService - Session & Provider State', () => {
-	test('getConversationId and setConversationId persist per active provider', async () => {
+	test('resetSession aborts safely when idle and providers do not persist conversationId', () => {
 		const { service, currentSettings } = createMockService();
 
-		// Default provider: antigravity
-		assert.equal(service.getConversationId(), null);
-		service.setConversationId('conv-12345');
-		assert.equal(service.getConversationId(), 'conv-12345');
-		assert.equal(currentSettings.providers.antigravity.conversationId, 'conv-12345');
-
-		// Switch provider to pi
-		currentSettings.activeProvider = 'pi';
-		assert.equal(service.getConversationId(), null);
-		service.setConversationId('pi-session-abc');
-		assert.equal(service.getConversationId(), 'pi-session-abc');
-		assert.equal(currentSettings.providers.pi.conversationId, 'pi-session-abc');
-		// Ensure antigravity was unchanged
-		assert.equal(currentSettings.providers.antigravity.conversationId, 'conv-12345');
-
-		// Reset session
-		service.resetSession();
-		assert.equal(service.getConversationId(), null);
-		assert.equal(currentSettings.providers.pi.conversationId, null);
+		assert.equal('conversationId' in currentSettings.providers.antigravity, false);
+		assert.equal('conversationId' in currentSettings.providers.pi, false);
+		assert.doesNotThrow(() => service.resetSession());
 	});
 });
 
@@ -642,8 +626,7 @@ describe('AgyCliService - buildPromptArgs', () => {
 		const claudeConfig = {
 			...DEFAULT_SETTINGS.providers.claude,
 			selectedModel: 'claude-3-7-sonnet',
-			modelEfforts: { 'claude-3-7-sonnet': 'High' },
-			conversationId: 'session-xyz-123'
+			modelEfforts: { 'claude-3-7-sonnet': 'High' }
 		};
 		const pkgPath = path.resolve('package.json');
 		const defaultArgs = service.buildPromptArgs('claude', claudeConfig, 'Explain quantum computing', {
@@ -673,8 +656,7 @@ describe('AgyCliService - buildPromptArgs', () => {
 		const codexConfig = {
 			...DEFAULT_SETTINGS.providers.codex,
 			selectedModel: 'gpt-6-luna',
-			modelEfforts: { 'gpt-6-luna': 'Medium' },
-			conversationId: 'thread-456-789'
+			modelEfforts: { 'gpt-6-luna': 'Medium' }
 		};
 		const pkgPath = path.resolve('package.json');
 		const args = service.buildPromptArgs('codex', codexConfig, 'Refactor code', {

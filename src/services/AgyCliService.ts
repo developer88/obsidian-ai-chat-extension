@@ -156,20 +156,6 @@ export class AgyCliService {
 		return settings.providers[providerId];
 	}
 
-	public getConversationId(): string | null {
-		const config = this.getActiveProviderConfig();
-		return config.conversationId || null;
-	}
-
-	public setConversationId(id: string | null): void {
-		const settings = this.getSettings();
-		const providerId = settings.activeProvider || 'antigravity';
-		if (settings.providers && settings.providers[providerId]) {
-			settings.providers[providerId].conversationId = id;
-			void this.saveSettings(settings);
-		}
-	}
-
 	public isRunning(): boolean {
 		return this.activeProcess !== null && !this.activeProcess.killed;
 	}
@@ -205,7 +191,6 @@ export class AgyCliService {
 
 	public resetSession(): void {
 		this.abort();
-		this.setConversationId(null);
 	}
 
 	private getVaultBasePath(): string {
@@ -733,14 +718,6 @@ export class AgyCliService {
 	private createDefaultStreamParser(callbacks: CliStreamCallbacks): ProviderStreamParser {
 		return {
 			onChunk: (chunk: string) => {
-				const match = chunk.match(/conversation[:\s]+([a-zA-Z0-9_-]{8,})/i) ||
-					chunk.match(/session[:\s]+([a-zA-Z0-9_-]{8,})/i) ||
-					chunk.match(/resume[:\s]+([a-zA-Z0-9_-]{8,})/i) ||
-					chunk.match(/"session_id"\s*:\s*"([a-zA-Z0-9_-]+)"/i);
-				if (match && match[1]) {
-					this.setConversationId(match[1]);
-					callbacks.onConversationId?.(match[1]);
-				}
 				callbacks.onToken?.(chunk);
 			},
 			flush: () => {}
@@ -780,7 +757,7 @@ export class AgyCliService {
 		};
 
 		const streamParser = adapter.createStreamParser
-			? adapter.createStreamParser(trackingCallbacks, (id) => this.setConversationId(id))
+			? adapter.createStreamParser(trackingCallbacks)
 			: this.createDefaultStreamParser(trackingCallbacks);
 
 		return new Promise<void>((resolve, reject) => {
@@ -845,20 +822,20 @@ export class AgyCliService {
 					streamParser.flush();
 
 					if (signal === 'SIGINT' || signal === 'SIGTERM') {
-						callbacks.onComplete?.(fullResponse + '\n\n*(Generation stopped)*', this.getConversationId() || undefined);
+						callbacks.onComplete?.(fullResponse + '\n\n*(Generation stopped)*');
 						resolveOnce();
 						return;
 					}
 
 					if (code === 0) {
-						callbacks.onComplete?.(fullResponse, this.getConversationId() || undefined);
+						callbacks.onComplete?.(fullResponse);
 						resolveOnce();
 					} else {
 						let finalError = errorOutput
 							.replace(/Reading additional input from stdin\.\.\./g, '')
 							.trim();
 						if (!finalError && fullResponse.trim()) {
-							callbacks.onComplete?.(fullResponse, this.getConversationId() || undefined);
+							callbacks.onComplete?.(fullResponse);
 							resolveOnce();
 							return;
 						}

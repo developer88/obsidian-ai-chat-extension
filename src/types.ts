@@ -29,7 +29,6 @@ export interface ProviderConfig {
 	cachedModels: ModelDefinition[];
 	lastRetrieved?: number;
 	defaultMode: string;
-	conversationId: string | null;
 }
 
 export const ANTIGRAVITY_MODELS: ModelDefinition[] = [
@@ -264,7 +263,6 @@ export interface AiChatPluginSettings {
 	cachedModels?: ModelDefinition[];
 	defaultMode?: string;
 	extraCliFlags?: string;
-	conversationId?: string | null;
 }
 
 export const DEFAULT_PROVIDER_CONFIGS: Record<AiProviderId, ProviderConfig> = {
@@ -284,8 +282,7 @@ export const DEFAULT_PROVIDER_CONFIGS: Record<AiProviderId, ProviderConfig> = {
 			'gpt-oss-120b': 'Medium'
 		},
 		cachedModels: ANTIGRAVITY_MODELS,
-		defaultMode: '',
-		conversationId: null
+		defaultMode: ''
 	},
 	copilot: {
 		id: 'copilot',
@@ -297,8 +294,7 @@ export const DEFAULT_PROVIDER_CONFIGS: Record<AiProviderId, ProviderConfig> = {
 		selectedModel: 'auto',
 		modelEfforts: {},
 		cachedModels: COPILOT_DEFAULT_MODELS,
-		defaultMode: '',
-		conversationId: null
+		defaultMode: ''
 	},
 	pi: {
 		id: 'pi',
@@ -312,8 +308,7 @@ export const DEFAULT_PROVIDER_CONFIGS: Record<AiProviderId, ProviderConfig> = {
 			'github-copilot/claude-sonnet-4.5': 'High'
 		},
 		cachedModels: PI_DEFAULT_MODELS,
-		defaultMode: '',
-		conversationId: null
+		defaultMode: ''
 	},
 	claude: {
 		id: 'claude',
@@ -330,8 +325,7 @@ export const DEFAULT_PROVIDER_CONFIGS: Record<AiProviderId, ProviderConfig> = {
 			'opus': 'Medium'
 		},
 		cachedModels: CLAUDE_DEFAULT_MODELS,
-		defaultMode: '',
-		conversationId: null
+		defaultMode: ''
 	},
 	codex: {
 		id: 'codex',
@@ -347,8 +341,7 @@ export const DEFAULT_PROVIDER_CONFIGS: Record<AiProviderId, ProviderConfig> = {
 			'o3-mini': 'Low'
 		},
 		cachedModels: CODEX_DEFAULT_MODELS,
-		defaultMode: '',
-		conversationId: null
+		defaultMode: ''
 	}
 };
 
@@ -371,8 +364,7 @@ export function cloneProviderConfig(config: ProviderConfig): ProviderConfig {
 			effortModelMap: m.effortModelMap ? { ...m.effortModelMap } : undefined
 		})),
 		lastRetrieved: config.lastRetrieved,
-		defaultMode: config.defaultMode,
-		conversationId: config.conversationId
+		defaultMode: config.defaultMode
 	};
 }
 
@@ -437,7 +429,6 @@ export interface ActiveNoteContext {
 
 export interface CliStreamCallbacks {
 	onToken?: (token: string) => void;
-	onConversationId?: (id: string) => void;
-	onComplete?: (fullText: string, conversationId?: string) => void;
+	onComplete?: (fullText: string) => void;
 	onError?: (error: string) => void;
 }

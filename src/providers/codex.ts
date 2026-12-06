@@ -128,8 +128,7 @@ export class CodexProviderAdapter implements CliProviderAdapter {
 	}
 
 	createStreamParser(
-		callbacks: CliStreamCallbacks,
-		setConversationId: (id: string) => void
+		callbacks: CliStreamCallbacks
 	): ProviderStreamParser {
 		let jsonBuffer = '';
 		let hasEmittedText = false;
@@ -140,14 +139,10 @@ export class CodexProviderAdapter implements CliProviderAdapter {
 				try {
 					const event = JSON.parse(trimmed) as {
 						type?: string;
-						thread_id?: string;
 						item?: { type?: string; text?: string };
 						delta?: { text?: string };
 					};
-					if (event.type === 'thread.started' && event.thread_id) {
-						setConversationId(event.thread_id);
-						callbacks.onConversationId?.(event.thread_id);
-					} else if (event.type === 'item.completed') {
+					if (event.type === 'item.completed') {
 						if (event.item?.type === 'agent_message' && event.item?.text) {
 							const text = event.item.text;
 							const tokenChunk = hasEmittedText ? `\n\n${text}` : text;

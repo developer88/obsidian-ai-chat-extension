@@ -130,11 +130,9 @@ describe('CodexProviderAdapter', () => {
 	test('createStreamParser handles NDJSON events and flushes trailing buffer', () => {
 		const adapter = new CodexProviderAdapter();
 		const tokens: string[] = [];
-		const convIds: string[] = [];
 
 		const parser = adapter.createStreamParser(
-			{ onToken: (t) => tokens.push(t), onConversationId: (id) => convIds.push(id) },
-			(id) => convIds.push(`saved:${id}`)
+			{ onToken: (t) => tokens.push(t) }
 		);
 
 		parser.onChunk('{"type":"thread.started","thread_id":"thr_abc12345"}\n');
@@ -142,7 +140,6 @@ describe('CodexProviderAdapter', () => {
 		parser.onChunk('{"type":"item.completed","item":{"type":"agent_message","text":"World"}}');
 		parser.flush();
 
-		assert.deepEqual(convIds, ['saved:thr_abc12345', 'thr_abc12345']);
 		assert.deepEqual(tokens, ['Hello ', '\n\nWorld']);
 	});
 });

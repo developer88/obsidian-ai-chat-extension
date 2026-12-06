@@ -77,8 +77,7 @@ export interface CliProviderAdapter {
 	getDefaultModels?(ctx: ProviderExecutionContext): ModelDefinition[];
 
 	createStreamParser?(
-		callbacks: CliStreamCallbacks,
-		setConversationId: (id: string) => void
+		callbacks: CliStreamCallbacks
 	): ProviderStreamParser;
 
 	mapAuthError?(errorCheck: string): string | null;
