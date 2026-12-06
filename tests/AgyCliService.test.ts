@@ -20,7 +20,6 @@ function createMockService(initialSettings: Partial<AiChatPluginSettings> = {}) 
 			pi: { ...DEFAULT_SETTINGS.providers.pi },
 			claude: { ...DEFAULT_SETTINGS.providers.claude },
 			codex: { ...DEFAULT_SETTINGS.providers.codex },
-			custom: { ...DEFAULT_SETTINGS.providers.custom },
 			...(initialSettings.providers || {})
 		}
 	};
@@ -314,7 +313,6 @@ Unavailable models
 		assert.deepEqual(parserService.getModelDiscoveryArgs('antigravity'), ['models']);
 		assert.deepEqual(parserService.getModelDiscoveryArgs('claude'), []);
 		assert.deepEqual(parserService.getModelDiscoveryArgs('codex'), []);
-		assert.deepEqual(parserService.getModelDiscoveryArgs('custom'), []);
 	});
 });
 
@@ -395,12 +393,6 @@ describe('AgyCliService - resolveExecution', () => {
 			assert.equal(codexResolved.command, 'cmd.exe');
 			assert.equal(codexResolved.prefixArgs[0], '/c');
 			assert.ok(codexResolved.prefixArgs[1].endsWith('codex') || codexResolved.prefixArgs[1].endsWith('codex.cmd'));
-
-			// custom agent (e.g. super-ai) on win32 defaults to cmd.exe /c super-ai
-			const customConfig = { ...DEFAULT_SETTINGS.providers.custom, cliCommand: 'super-ai' };
-			const customResolved = resolverService.resolveExecution(customConfig, 'custom');
-			assert.equal(customResolved.command, 'cmd.exe');
-			assert.deepEqual(customResolved.prefixArgs, ['/c', 'super-ai']);
 		} finally {
 			Object.defineProperty(process, 'platform', { value: originalPlatform });
 		}
@@ -443,12 +435,6 @@ describe('AgyCliService - resolveExecution', () => {
 			assert.equal(codexUnixResolved.command, 'codex');
 			assert.deepEqual(codexUnixResolved.prefixArgs, []);
 
-			// Custom CLI runs binary directly without cmd.exe
-			const customConfig = { ...DEFAULT_SETTINGS.providers.custom, cliCommand: 'super-ai', useWsl: false };
-			const customResolved = resolverService.resolveExecution(customConfig, 'custom');
-			assert.equal(customResolved.command, 'super-ai');
-			assert.deepEqual(customResolved.prefixArgs, []);
-
 			// Absolute Unix paths (e.g. /usr/local/bin or /opt/homebrew/bin)
 			const homebrewConfig = { ...DEFAULT_SETTINGS.providers.antigravity, cliCommand: '/opt/homebrew/bin/agy', useWsl: false };
 			const homebrewResolved = resolverService.resolveExecution(homebrewConfig, 'antigravity');
@@ -458,42 +444,6 @@ describe('AgyCliService - resolveExecution', () => {
 			Object.defineProperty(process, 'platform', { value: originalPlatform });
 			process.env.HOME = originalHome;
 		}
-	});
-
-	test('custom provider returns empty model discovery without error', async () => {
-		const { service } = createMockService({ activeProvider: 'custom' });
-		const res = await service.fetchAvailableModels('custom');
-		assert.equal(res.success, true);
-		assert.deepEqual(res.models, []);
-		assert.equal(res.isFallback, false);
-	});
-});
-
-describe('AgyCliService - buildCustomCliArgs', () => {
-	test('formats default template "tell {prompt}" into arguments', () => {
-		const args = AgyCliService.buildCustomCliArgs('tell {prompt}', 'Hello world');
-		assert.deepEqual(args, ['tell', 'Hello world']);
-	});
-
-	test('formats prompt when {prompt} is standalone or embedded', () => {
-		const args1 = AgyCliService.buildCustomCliArgs('{prompt}', 'Test prompt');
-		assert.deepEqual(args1, ['Test prompt']);
-
-		const args2 = AgyCliService.buildCustomCliArgs('run --query={prompt}', 'Search query');
-		assert.deepEqual(args2, ['run', '--query=Search query']);
-	});
-
-	test('appends prompt when template omits {prompt}', () => {
-		const args = AgyCliService.buildCustomCliArgs('ask', 'Hello');
-		assert.deepEqual(args, ['ask', 'Hello']);
-	});
-
-	test('falls back to "tell {prompt}" when template is undefined or blank', () => {
-		const args1 = AgyCliService.buildCustomCliArgs(undefined, 'Draft text');
-		assert.deepEqual(args1, ['tell', 'Draft text']);
-
-		const args2 = AgyCliService.buildCustomCliArgs('   ', 'Draft text');
-		assert.deepEqual(args2, ['tell', 'Draft text']);
 	});
 });
 
