@@ -22,6 +22,7 @@ export interface ProviderConfig {
 	enabled: boolean;
 	cliCommand: string;
 	useWsl: boolean;
+	wslDistro?: string;
 	extraCliFlags: string;
 	selectedModel: string;
 	modelEfforts: Record<string, string>;
@@ -253,6 +254,7 @@ export interface AiChatPluginSettings {
 	sttCliCommand: string;
 	sttCliArgs: string;
 	sttUseWsl: boolean;
+	sttWslDistro?: string;
 
 	// Legacy backward-compatibility fields (migrated to active provider)
 	cliCommand?: string;
@@ -357,6 +359,7 @@ export function cloneProviderConfig(config: ProviderConfig): ProviderConfig {
 		enabled: config.enabled ?? false,
 		cliCommand: config.cliCommand,
 		useWsl: config.useWsl,
+		wslDistro: config.wslDistro,
 		extraCliFlags: config.extraCliFlags,
 		selectedModel: config.selectedModel,
 		modelEfforts: { ...config.modelEfforts },
@@ -398,7 +401,8 @@ export const DEFAULT_SETTINGS: AiChatPluginSettings = {
 	dictationMode: 'os',
 	sttCliCommand: '',
 	sttCliArgs: '{file}',
-	sttUseWsl: false
+	sttUseWsl: false,
+	sttWslDistro: ''
 };
 
 export type MessageRole = 'user' | 'assistant' | 'system' | 'error';
