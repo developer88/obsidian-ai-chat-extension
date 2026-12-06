@@ -497,6 +497,9 @@ export function installObsidianDomHarness(): ObsidianDomTestContext {
 			cb(api);
 			return this;
 		}
+		addSeparator() {
+			return this;
+		}
 		showAtMouseEvent() {}
 	}
 

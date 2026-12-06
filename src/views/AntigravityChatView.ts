@@ -1,12 +1,10 @@
 import {
 	ItemView,
 	WorkspaceLeaf,
-	MarkdownRenderer,
 	MarkdownView,
 	setIcon,
 	Notice,
-	FileSystemAdapter,
-	Menu
+	FileSystemAdapter
 } from 'obsidian';
 import {
 	AiChatPluginSettings,
@@ -15,21 +13,11 @@ import {
 	PROVIDER_METADATA
 } from '../types';
 import { AgyCliService, formatPromptWithHistory, HistoryTurn } from '../services/AgyCliService';
-import {
-	DictationService,
-	insertTextAtCursor,
-	isDictationEnabled,
-	resolveDictationMode
-} from '../services/DictationService';
 import { ProcessExecutionNoticeModal } from '../modals/ModelSuggestModal';
-import {
-	isFileUrl,
-	parseFileUrl,
-	linkifyFileUrls,
-	openFileUrl,
-	revealFileInFolder,
-	decorateFileLinks
-} from '../utils/FileLinkHelper';
+import { isFileUrl, openFileUrl } from '../utils/FileLinkHelper';
+import { DictationController } from './DictationController';
+import { MessageRenderer } from './MessageRenderer';
+import { attachChatContextMenu } from './ChatContextMenu';
 
 export const ANTIGRAVITY_CHAT_VIEW_TYPE = 'antigravity-chat-view';
 
@@ -40,27 +28,20 @@ export class AntigravityChatView extends ItemView {
 	private inputEl!: HTMLTextAreaElement;
 	private micBtnEl!: HTMLButtonElement;
 	private sendBtnEl!: HTMLButtonElement;
-	private dictationService = new DictationService();
-	private dictationState: 'idle' | 'recording' | 'transcribing' = 'idle';
-	private mediaRecorder: MediaRecorder | null = null;
-	private mediaStream: MediaStream | null = null;
-	private recordedChunks: Blob[] = [];
 	private contextPillEl!: HTMLElement;
 	private modelTriggerBtn!: HTMLElement;
 	private modelTriggerLabel!: HTMLElement;
 	private sessionBadgeEl!: HTMLElement;
 	private refreshModelsBtn!: HTMLElement;
 	private customProviderBadge!: HTMLElement;
-	private static readonly STREAM_RENDER_THROTTLE_MS = 80;
-	private renderSeqMap = new WeakMap<HTMLElement, number>();
-	private streamRenderTimer: number | null = null;
-	private pendingStreamRender: { msgRow: HTMLElement; content: string } | null = null;
-	private lastStreamRenderTime = 0;
 	private isStreaming = false;
 	private includeActiveNote = true;
 	private includeContext = true;
 	private contextSentInSession = false;
 	private currentActiveContext: ActiveNoteContext | null = null;
+
+	private dictationController: DictationController;
+	private messageRenderer: MessageRenderer;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -71,6 +52,19 @@ export class AntigravityChatView extends ItemView {
 		private openModelSelector: () => void
 	) {
 		super(leaf);
+		this.dictationController = new DictationController({
+			getSettings: () => this.getSettings(),
+			getInputEl: () => this.inputEl,
+			getMicBtnEl: () => this.micBtnEl,
+			notify: (msg, duration) => new Notice(msg, duration)
+		});
+		this.messageRenderer = new MessageRenderer({
+			app: this.app,
+			component: this,
+			getSourcePath: () => this.currentActiveContext?.path || '',
+			insertIntoNote: (text) => this.insertTextIntoActiveNote(text),
+			notify: (msg) => new Notice(msg)
+		});
 	}
 
 	getViewType(): string {
@@ -283,7 +277,7 @@ export class AntigravityChatView extends ItemView {
 			return;
 		}
 
-		const provName = PROVIDER_METADATA[provId]?.name || provId;
+		const provName = PROVIDER_METADATA[provId]?.name || providerFallbackName(provId);
 		if (!provConfig?.enabled) {
 			if (this.modelTriggerLabel) {
 				this.modelTriggerLabel.setText('Active provider disabled (click to select model)');
@@ -339,9 +333,15 @@ export class AntigravityChatView extends ItemView {
 
 	private buildMessageList(parent: HTMLElement): void {
 		this.messagesContainerEl = parent.createDiv({ cls: 'agy-messages-container' });
-		this.setupMessagesContextMenu();
+		attachChatContextMenu(this.messagesContainerEl, {
+			app: this.app,
+			getActiveFilePath: () => this.currentActiveContext?.fullPath,
+			getContextPath: () => this.resolveContextTarget()?.fullPath,
+			insertIntoNote: (text) => this.insertTextIntoActiveNote(text),
+			notify: (msg) => new Notice(msg)
+		});
 		this.setupFileLinkClickHandler();
-		this.renderEmptyState();
+		this.messageRenderer.renderEmptyState(this.messagesContainerEl);
 	}
 
 	private setupFileLinkClickHandler(): void {
@@ -370,24 +370,6 @@ export class AntigravityChatView extends ItemView {
 			if (e.button === 1) {
 				handleLinkEvent(e);
 			}
-		});
-	}
-
-	private renderEmptyState(): void {
-		this.messagesContainerEl.empty();
-		const emptyDiv = this.messagesContainerEl.createDiv({ cls: 'agy-empty-state' });
-
-		const icon = emptyDiv.createDiv({ cls: 'agy-empty-icon' });
-		setIcon(icon, 'messages-square');
-
-		emptyDiv.createDiv({
-			cls: 'agy-empty-title',
-			text: 'No messages yet'
-		});
-
-		emptyDiv.createDiv({
-			cls: 'agy-empty-desc',
-			text: 'Type a message below or pick a quick action to start chatting with your local AI CLI.'
 		});
 	}
 
@@ -593,7 +575,7 @@ export class AntigravityChatView extends ItemView {
 		});
 		setIcon(this.micBtnEl, 'mic');
 		this.micBtnEl.addEventListener('click', () => {
-			void this.handleMicClick();
+			void this.dictationController.handleMicClick();
 		});
 		this.updateDictationVisibility();
 
@@ -650,7 +632,7 @@ export class AntigravityChatView extends ItemView {
 	}
 
 	public restartSession(): void {
-		this.clearPendingStreamRender();
+		this.messageRenderer.clearPendingStreamRender();
 		this.cliService.resetSession();
 		this.isStreaming = false;
 		this.setSendButtonState(false);
@@ -678,7 +660,7 @@ export class AntigravityChatView extends ItemView {
 		this.messages = [];
 		this.contextSentInSession = false;
 		this.includeContext = this.getSettings().autoAttachContext ?? true;
-		this.renderEmptyState();
+		this.messageRenderer.renderEmptyState(this.messagesContainerEl);
 		this.renderContextPill();
 	}
 
@@ -797,7 +779,7 @@ export class AntigravityChatView extends ItemView {
 		this.appendMessage(userMsg);
 
 		// Provider and model info for this response
-		const provName = PROVIDER_METADATA[provId]?.name || (provId === 'copilot' ? 'GitHub Copilot' : (provId === 'pi' ? 'Pi Coding Agent' : (provId === 'claude' ? 'Claude Code' : (provId === 'codex' ? 'OpenAI Codex' : (provId === 'custom' ? 'Custom CLI' : 'Google Antigravity')))));
+		const provName = PROVIDER_METADATA[provId]?.name || providerFallbackName(provId);
 
 		const modelDef = models.find(m => m.id === currentModelId || currentModelId.startsWith(m.id));
 		const currentModelLabel = provId === 'custom' ? (provConfig?.cliCommand || 'Custom CLI') : (modelDef ? modelDef.label : currentModelId);
@@ -840,7 +822,7 @@ export class AntigravityChatView extends ItemView {
 				onToken: (chunk: string) => {
 					accumulatedResponse += chunk;
 					assistantMsg.content = accumulatedResponse;
-					this.updateAssistantMessageContent(assistantMsgEl, accumulatedResponse);
+					this.messageRenderer.updateAssistantMessageContent(assistantMsgEl, accumulatedResponse);
 					this.scrollToBottom();
 				},
 				onConversationId: (id: string) => {
@@ -850,7 +832,7 @@ export class AntigravityChatView extends ItemView {
 					this.isStreaming = false;
 					assistantMsg.isStreaming = false;
 					assistantMsg.content = fullText || accumulatedResponse;
-					this.updateAssistantMessageContent(assistantMsgEl, assistantMsg.content, true);
+					this.messageRenderer.updateAssistantMessageContent(assistantMsgEl, assistantMsg.content, true);
 					this.setSendButtonState(false);
 					if (convId) {
 						this.updateSessionBadge(`ID: ${convId.slice(0, 6)}`);
@@ -863,7 +845,7 @@ export class AntigravityChatView extends ItemView {
 					assistantMsg.role = 'error';
 					const cleanError = errorMsg.replace(/^Error:\s*/i, '');
 					assistantMsg.content = `⚠️ **Error**: ${cleanError}`;
-					this.updateAssistantMessageContent(assistantMsgEl, assistantMsg.content, true);
+					this.messageRenderer.updateAssistantMessageContent(assistantMsgEl, assistantMsg.content, true);
 					this.setSendButtonState(false);
 					this.scrollToBottom();
 				}
@@ -920,426 +902,9 @@ export class AntigravityChatView extends ItemView {
 		}
 		this.messages.push(msg);
 
-		const msgRow = this.messagesContainerEl.createDiv({
-			cls: `agy-message is-${msg.role}`
-		});
-
-		// Header for user message
-		if (msg.role === 'user') {
-			const metaRow = msgRow.createDiv({ cls: 'agy-msg-meta' });
-			metaRow.createSpan({ text: 'You', cls: 'agy-msg-author' });
-
-			if (msg.attachedNotePath) {
-				const displayTitle = msg.attachedNoteTitle || msg.attachedNotePath.split('/').pop()?.replace(/\.md$/, '') || msg.attachedNotePath;
-				const fullTooltip = msg.attachedSelection
-					? `${msg.attachedNotePath} (selection)`
-					: msg.attachedNotePath;
-
-				const contextBadge = metaRow.createSpan({
-					cls: 'agy-msg-doc-ref',
-					attr: { 'aria-label': fullTooltip }
-				});
-				const icon = contextBadge.createSpan({ cls: 'agy-msg-doc-icon' });
-				setIcon(icon, 'file-text');
-
-				const labelText = msg.attachedSelection
-					? `${displayTitle} (selection)`
-					: displayTitle;
-				contextBadge.createSpan({ cls: 'agy-msg-doc-label', text: labelText });
-			}
-
-			if (msg.attachedContextPath) {
-				const displayTitle = msg.attachedContextTitle || msg.attachedContextPath.split('/').pop()?.replace(/\.md$/, '') || msg.attachedContextPath;
-				const scopeLabel = msg.attachedContextScope === 'folder' ? 'Folder' : 'File';
-				const fullTooltip = `Context (${scopeLabel}): ${msg.attachedContextPath}`;
-
-				const contextBadge = metaRow.createSpan({
-					cls: 'agy-msg-doc-ref is-context',
-					attr: { 'aria-label': fullTooltip }
-				});
-				const icon = contextBadge.createSpan({ cls: 'agy-msg-doc-icon' });
-				setIcon(icon, msg.attachedContextScope === 'folder' ? 'folder' : 'book-open');
-
-				contextBadge.createSpan({ cls: 'agy-msg-doc-label', text: `Context: ${displayTitle}` });
-			}
-
-			const actionsEl = metaRow.createDiv({ cls: 'agy-msg-actions' });
-			const copyBtn = actionsEl.createEl('button', {
-				cls: 'agy-msg-action-btn',
-				attr: { 'aria-label': 'Copy message' }
-			});
-			setIcon(copyBtn, 'copy');
-			copyBtn.addEventListener('click', (e) => {
-				e.stopPropagation();
-				void navigator.clipboard.writeText(msg.content);
-				new Notice('Message copied to clipboard');
-				setIcon(copyBtn, 'check');
-				window.setTimeout(() => setIcon(copyBtn, 'copy'), 1500);
-			});
-
-			const contentDiv = msgRow.createDiv({ cls: 'agy-user-content' });
-			contentDiv.setText(msg.content);
-		} else {
-			const metaRow = msgRow.createDiv({ cls: 'agy-msg-meta' });
-			const authorLabel = msg.providerName ? msg.providerName : 'Sidecar AI';
-			metaRow.createSpan({ text: authorLabel, cls: 'agy-msg-author' });
-
-			if (msg.modelLabel) {
-				const modelBadge = metaRow.createSpan({ cls: 'agy-msg-model-badge' });
-				const effortStr = msg.effort ? (' (' + msg.effort + ')') : '';
-				modelBadge.setText(msg.modelLabel + effortStr);
-			}
-
-			if (msg.isStreaming) {
-				const statusBadge = metaRow.createSpan({ cls: 'agy-msg-status-badge is-streaming' });
-				statusBadge.createSpan({ cls: 'agy-status-dot' });
-				statusBadge.createSpan({ cls: 'agy-status-text', text: 'Thinking & working...' });
-			}
-
-			const contentDiv = msgRow.createDiv({ cls: 'agy-assistant-content markdown-rendered' });
-			const indicatorDiv = msgRow.createDiv({ cls: 'agy-streaming-indicator' });
-
-			if (!msg.content && msg.isStreaming) {
-				this.renderWaitingIndicator(contentDiv);
-				indicatorDiv.setCssStyles({ display: 'none' });
-			} else {
-				void this.renderMarkdownTo(contentDiv, msg.content, !msg.isStreaming);
-				if (msg.isStreaming) {
-					this.renderStreamingWorkingIndicator(indicatorDiv);
-				} else {
-					indicatorDiv.setCssStyles({ display: 'none' });
-					this.attachAssistantMessageActions(msgRow, msg.content);
-				}
-			}
-		}
-
+		const msgRow = this.messageRenderer.appendMessageRow(this.messagesContainerEl, msg);
 		this.scrollToBottom();
 		return msgRow;
-	}
-
-	private renderWaitingIndicator(targetEl: HTMLElement): void {
-		const seq = (this.renderSeqMap.get(targetEl) ?? 0) + 1;
-		this.renderSeqMap.set(targetEl, seq);
-		targetEl.empty();
-		const indicator = targetEl.createDiv({ cls: 'agy-typing-indicator' });
-		indicator.createSpan({ cls: 'agy-typing-dot' });
-		indicator.createSpan({ cls: 'agy-typing-dot' });
-		indicator.createSpan({ cls: 'agy-typing-dot' });
-		indicator.createSpan({ cls: 'agy-typing-label', text: 'Thinking...' });
-	}
-
-	private clearPendingStreamRender(): void {
-		if (this.streamRenderTimer !== null) {
-			window.clearTimeout(this.streamRenderTimer);
-			this.streamRenderTimer = null;
-		}
-		this.pendingStreamRender = null;
-	}
-
-	private renderStreamingWorkingIndicator(targetEl: HTMLElement): void {
-		targetEl.empty();
-		targetEl.setCssStyles({ display: 'flex' });
-		const bubble = targetEl.createDiv({ cls: 'agy-streaming-working-bubble' });
-		const dots = bubble.createDiv({ cls: 'agy-typing-indicator' });
-		dots.createSpan({ cls: 'agy-typing-dot' });
-		dots.createSpan({ cls: 'agy-typing-dot' });
-		dots.createSpan({ cls: 'agy-typing-dot' });
-		bubble.createSpan({ cls: 'agy-streaming-label', text: 'Thinking & working...' });
-	}
-
-	private updateAssistantMessageContent(msgRow: HTMLElement, content: string, isFinal = false): void {
-		const contentDiv = msgRow.querySelector<HTMLElement>('.agy-assistant-content');
-		if (!contentDiv) return;
-
-		let indicatorDiv = msgRow.querySelector<HTMLElement>('.agy-streaming-indicator');
-		if (!indicatorDiv && !isFinal) {
-			indicatorDiv = msgRow.createDiv({ cls: 'agy-streaming-indicator' });
-		}
-
-		const metaRow = msgRow.querySelector<HTMLElement>('.agy-msg-meta');
-
-		if (!isFinal) {
-			if (metaRow && !metaRow.querySelector('.agy-msg-status-badge')) {
-				const statusBadge = metaRow.createSpan({ cls: 'agy-msg-status-badge is-streaming' });
-				statusBadge.createSpan({ cls: 'agy-status-dot' });
-				statusBadge.createSpan({ cls: 'agy-status-text', text: 'Thinking & working...' });
-			}
-
-			if (!content) {
-				this.clearPendingStreamRender();
-				this.renderWaitingIndicator(contentDiv);
-				if (indicatorDiv) {
-					indicatorDiv.setCssStyles({ display: 'none' });
-				}
-			} else {
-				if (indicatorDiv) {
-					this.renderStreamingWorkingIndicator(indicatorDiv);
-				}
-				const now = Date.now();
-				const elapsed = now - this.lastStreamRenderTime;
-				if (elapsed >= AntigravityChatView.STREAM_RENDER_THROTTLE_MS && !this.streamRenderTimer) {
-					this.lastStreamRenderTime = now;
-					void this.renderMarkdownTo(contentDiv, content);
-				} else {
-					this.pendingStreamRender = { msgRow, content };
-					if (this.streamRenderTimer === null) {
-						const delay = Math.max(0, AntigravityChatView.STREAM_RENDER_THROTTLE_MS - elapsed);
-						this.streamRenderTimer = window.setTimeout(() => {
-							this.streamRenderTimer = null;
-							const pending = this.pendingStreamRender;
-							this.pendingStreamRender = null;
-							if (!pending) return;
-							const target = pending.msgRow.querySelector<HTMLElement>('.agy-assistant-content');
-							if (!target) return;
-							this.lastStreamRenderTime = Date.now();
-							void this.renderMarkdownTo(target, pending.content);
-						}, delay);
-					}
-				}
-			}
-		} else {
-			this.clearPendingStreamRender();
-			void this.renderMarkdownTo(contentDiv, content, true);
-
-			if (indicatorDiv) {
-				indicatorDiv.remove();
-			}
-
-			if (metaRow) {
-				const statusBadge = metaRow.querySelector('.agy-msg-status-badge');
-				if (statusBadge) {
-					statusBadge.remove();
-				}
-			}
-
-			this.attachAssistantMessageActions(msgRow, content);
-		}
-	}
-
-	private attachAssistantMessageActions(msgRow: HTMLElement, content: string): void {
-		if (!content) return;
-		msgRow.setAttribute('data-raw-content', content);
-
-		const metaRow = msgRow.querySelector('.agy-msg-meta');
-		if (!metaRow) return;
-
-		let actionsEl = metaRow.querySelector<HTMLElement>('.agy-msg-actions');
-		if (actionsEl) {
-			actionsEl.empty();
-		} else {
-			actionsEl = metaRow.createDiv({ cls: 'agy-msg-actions' });
-		}
-
-		// Copy response button
-		const copyBtn = actionsEl.createEl('button', {
-			cls: 'agy-msg-action-btn',
-			attr: { 'aria-label': 'Copy response' }
-		});
-		setIcon(copyBtn, 'copy');
-		copyBtn.addEventListener('click', (e) => {
-			e.stopPropagation();
-			void navigator.clipboard.writeText(content);
-			new Notice('Response copied to clipboard');
-			setIcon(copyBtn, 'check');
-			window.setTimeout(() => setIcon(copyBtn, 'copy'), 1500);
-		});
-
-		// Insert response into active note button
-		const insertBtn = actionsEl.createEl('button', {
-			cls: 'agy-msg-action-btn',
-			attr: { 'aria-label': 'Insert response into note' }
-		});
-		setIcon(insertBtn, 'file-text');
-		insertBtn.addEventListener('click', (e) => {
-			e.stopPropagation();
-			this.insertTextIntoActiveNote(content);
-		});
-	}
-
-	private setupMessagesContextMenu(): void {
-		this.messagesContainerEl.addEventListener('contextmenu', (e: MouseEvent) => {
-			const target = e.target as HTMLElement | null;
-			const linkEl = target?.closest('a') as HTMLAnchorElement | null;
-			const href = linkEl?.getAttribute('href');
-
-			if (linkEl && href && isFileUrl(href)) {
-				const parsed = parseFileUrl(href);
-				if (parsed) {
-					const menu = new Menu();
-					menu.addItem((item) => {
-						item.setTitle('Open file')
-							.setIcon('file-text')
-							.onClick(() => {
-								void openFileUrl(this.app, href, {
-									activeFilePath: this.currentActiveContext?.fullPath,
-									contextPath: this.resolveContextTarget()?.fullPath,
-									openInNewLeaf: false,
-									notify: (msg) => new Notice(msg)
-								});
-							});
-					});
-					menu.addItem((item) => {
-						item.setTitle('Open in new tab')
-							.setIcon('plus')
-							.onClick(() => {
-								void openFileUrl(this.app, href, {
-									activeFilePath: this.currentActiveContext?.fullPath,
-									contextPath: this.resolveContextTarget()?.fullPath,
-									openInNewLeaf: true,
-									notify: (msg) => new Notice(msg)
-								});
-							});
-					});
-					menu.addItem((item) => {
-						item.setTitle('Reveal in system folder')
-							.setIcon('folder')
-							.onClick(() => {
-								void revealFileInFolder(parsed.filePath);
-							});
-					});
-					menu.addSeparator();
-					menu.addItem((item) => {
-						item.setTitle('Copy file path')
-							.setIcon('copy')
-							.onClick(() => {
-								void navigator.clipboard.writeText(parsed.filePath);
-								new Notice('File path copied to clipboard');
-							});
-					});
-					menu.addItem((item) => {
-						item.setTitle('Copy link address')
-							.setIcon('link')
-							.onClick(() => {
-								void navigator.clipboard.writeText(href);
-								new Notice('Link address copied to clipboard');
-							});
-					});
-					menu.showAtMouseEvent(e);
-					e.preventDefault();
-					e.stopPropagation();
-					return;
-				}
-			}
-
-			const selection = window.getSelection()?.toString().trim();
-			if (selection && selection.length > 0) {
-				const menu = new Menu();
-				menu.addItem((item) => {
-					item.setTitle('Copy')
-						.setIcon('copy')
-						.onClick(() => {
-							void navigator.clipboard.writeText(selection);
-							new Notice('Copied selection to clipboard');
-						});
-				});
-				menu.addItem((item) => {
-					item.setTitle('Insert into note')
-						.setIcon('file-text')
-						.onClick(() => {
-							this.insertTextIntoActiveNote(selection);
-						});
-				});
-				menu.showAtMouseEvent(e);
-				e.preventDefault();
-				return;
-			}
-
-			const msgRow = target?.closest('.agy-message') as HTMLElement | null;
-			if (msgRow) {
-				const userContent = msgRow.querySelector<HTMLElement>('.agy-user-content');
-				const assistantContent = msgRow.querySelector<HTMLElement>('.agy-assistant-content');
-
-				const menu = new Menu();
-				if (assistantContent) {
-					const textToCopy = msgRow.getAttribute('data-raw-content') || assistantContent.innerText;
-					menu.addItem((item) => {
-						item.setTitle('Copy full response')
-							.setIcon('copy')
-							.onClick(() => {
-								void navigator.clipboard.writeText(textToCopy);
-								new Notice('Response copied to clipboard');
-							});
-					});
-					menu.addItem((item) => {
-						item.setTitle('Insert response into note')
-							.setIcon('file-text')
-							.onClick(() => {
-								this.insertTextIntoActiveNote(textToCopy);
-							});
-					});
-				} else if (userContent) {
-					const textToCopy = userContent.innerText;
-					menu.addItem((item) => {
-						item.setTitle('Copy message')
-							.setIcon('copy')
-							.onClick(() => {
-								void navigator.clipboard.writeText(textToCopy);
-								new Notice('Message copied to clipboard');
-							});
-					});
-				}
-				menu.showAtMouseEvent(e);
-				e.preventDefault();
-			}
-		});
-	}
-
-	private async renderMarkdownTo(targetEl: HTMLElement, markdownText: string, attachCodeActions = false): Promise<void> {
-		const seq = (this.renderSeqMap.get(targetEl) ?? 0) + 1;
-		this.renderSeqMap.set(targetEl, seq);
-		const linkifiedText = linkifyFileUrls(markdownText || '');
-		const tempEl = createDiv();
-		await MarkdownRenderer.render(
-			this.app,
-			linkifiedText,
-			tempEl,
-			this.currentActiveContext?.path || '',
-			this
-		);
-		if (this.renderSeqMap.get(targetEl) !== seq) {
-			return;
-		}
-		targetEl.empty();
-		while (tempEl.firstChild) {
-			targetEl.appendChild(tempEl.firstChild);
-		}
-		decorateFileLinks(targetEl);
-		if (attachCodeActions) {
-			this.attachCodeBlockActions(targetEl);
-		}
-	}
-
-	private attachCodeBlockActions(container: HTMLElement): void {
-		const preElements = container.querySelectorAll('pre');
-		preElements.forEach((pre) => {
-			if (pre.querySelector('.agy-code-toolbar')) return;
-
-			const actionsBar = pre.createDiv({ cls: 'agy-code-toolbar' });
-
-			// Copy button
-			const copyBtn = actionsBar.createEl('button', {
-				text: 'Copy',
-				cls: 'agy-code-btn'
-			});
-			copyBtn.addEventListener('click', (e) => {
-				e.stopPropagation();
-				const code = pre.querySelector('code')?.innerText || pre.innerText;
-				void navigator.clipboard.writeText(code);
-				copyBtn.setText('Copied');
-				window.setTimeout(() => copyBtn.setText('Copy'), 2000);
-			});
-
-			// Insert into Note button
-			const insertBtn = actionsBar.createEl('button', {
-				text: 'Insert into note',
-				cls: 'agy-code-btn'
-			});
-			insertBtn.addEventListener('click', (e) => {
-				e.stopPropagation();
-				const code = pre.querySelector('code')?.innerText || pre.innerText;
-				this.insertTextIntoActiveNote(code);
-			});
-		});
 	}
 
 	public insertTextIntoActiveNote(textToInsert: string): void {
@@ -1362,199 +927,23 @@ export class AntigravityChatView extends ItemView {
 	}
 
 	public updateDictationVisibility(): void {
-		if (!this.micBtnEl) return;
-		const enabled = isDictationEnabled(this.getSettings());
-		this.micBtnEl.toggleClass('agy-hidden', !enabled);
-	}
-
-	private setMicButtonState(state: 'idle' | 'recording' | 'transcribing'): void {
-		this.dictationState = state;
-		if (!this.micBtnEl) return;
-
-		this.micBtnEl.removeClass('is-recording', 'is-transcribing');
-		this.micBtnEl.removeAttribute('disabled');
-
-		if (state === 'recording') {
-			this.micBtnEl.addClass('is-recording');
-			this.micBtnEl.setAttribute('aria-label', 'Stop recording and transcribe');
-			setIcon(this.micBtnEl, 'square');
-		} else if (state === 'transcribing') {
-			this.micBtnEl.addClass('is-transcribing');
-			this.micBtnEl.setAttribute('disabled', 'true');
-			this.micBtnEl.setAttribute('aria-label', 'Transcribing audio...');
-			setIcon(this.micBtnEl, 'loader');
-		} else {
-			this.micBtnEl.setAttribute('aria-label', 'Dictate prompt');
-			setIcon(this.micBtnEl, 'mic');
-		}
-	}
-
-	private cleanupMediaRecorder(): void {
-		if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
-			try {
-				this.mediaRecorder.stop();
-			} catch {
-				// Ignore recorder stop errors during teardown
-			}
-		}
-		this.mediaRecorder = null;
-		if (this.mediaStream) {
-			for (const track of this.mediaStream.getTracks()) {
-				track.stop();
-			}
-			this.mediaStream = null;
-		}
-		this.recordedChunks = [];
-	}
-
-	private async handleMicClick(): Promise<void> {
-		if (this.dictationState === 'transcribing') {
-			return;
-		}
-
-		const settings = this.getSettings();
-		const mode = resolveDictationMode(settings);
-
-		if (mode === 'os') {
-			if (this.dictationState === 'recording') {
-				await this.dictationService.stopOsDictation();
-				this.setMicButtonState('idle');
-				this.inputEl?.focus();
-				return;
-			}
-
-			this.inputEl?.focus();
-			const result = await this.dictationService.triggerOsDictation();
-			if (result.triggered) {
-				this.setMicButtonState('recording');
-			} else if (result.message) {
-				new Notice(result.message, 4500);
-			}
-			return;
-		}
-
-		if (this.dictationState === 'recording') {
-			await this.stopLocalRecordingAndTranscribe();
-			return;
-		}
-
-		await this.startLocalRecording();
-	}
-
-	private async startLocalRecording(): Promise<void> {
-		const settings = this.getSettings();
-		if (!settings.sttCliCommand?.trim()) {
-			new Notice('Please configure a local STT CLI command in Sidecar AI settings, or switch dictation mode to OS dictation.');
-			return;
-		}
-
-		if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function' || typeof MediaRecorder === 'undefined') {
-			new Notice('Microphone recording is not available in this environment.');
-			return;
-		}
-
-		try {
-			const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-			this.mediaStream = stream;
-			this.recordedChunks = [];
-
-			const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-				? 'audio/webm;codecs=opus'
-				: (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
-
-			const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-			this.mediaRecorder = recorder;
-
-			recorder.addEventListener('dataavailable', (event: BlobEvent) => {
-				if (event.data && event.data.size > 0) {
-					this.recordedChunks.push(event.data);
-				}
-			});
-
-			recorder.start();
-			this.setMicButtonState('recording');
-		} catch (err) {
-			this.cleanupMediaRecorder();
-			this.setMicButtonState('idle');
-			const message = err instanceof Error ? err.message : String(err);
-			new Notice(`Could not start microphone recording: ${message}`);
-		}
-	}
-
-	private async stopLocalRecordingAndTranscribe(): Promise<void> {
-		const recorder = this.mediaRecorder;
-		if (!recorder) {
-			this.cleanupMediaRecorder();
-			this.setMicButtonState('idle');
-			return;
-		}
-
-		this.setMicButtonState('transcribing');
-
-		try {
-			const audioBlob = await new Promise<Blob>((resolve) => {
-				const handleStop = () => {
-					const mimeType = recorder.mimeType || 'audio/webm';
-					resolve(new Blob(this.recordedChunks, { type: mimeType }));
-				};
-				if (recorder.state === 'inactive') {
-					handleStop();
-				} else {
-					recorder.addEventListener('stop', handleStop, { once: true });
-					recorder.stop();
-				}
-			});
-
-			// Release microphone stream immediately once recording stops
-			if (this.mediaStream) {
-				for (const track of this.mediaStream.getTracks()) {
-					track.stop();
-				}
-				this.mediaStream = null;
-			}
-			this.mediaRecorder = null;
-			this.recordedChunks = [];
-
-			if (audioBlob.size === 0) {
-				new Notice('No audio was captured.');
-				return;
-			}
-
-			const arrayBuffer = await audioBlob.arrayBuffer();
-			const ext = audioBlob.type.includes('wav') ? 'wav' : 'webm';
-			const transcript = await this.dictationService.transcribeBuffer(arrayBuffer, ext, this.getSettings());
-
-			if (!transcript) {
-				new Notice('Speech-to-text returned empty output.');
-				return;
-			}
-
-			if (this.inputEl) {
-				const { nextValue, nextCursorPos } = insertTextAtCursor(this.inputEl, transcript);
-				this.inputEl.value = nextValue;
-				this.inputEl.selectionStart = nextCursorPos;
-				this.inputEl.selectionEnd = nextCursorPos;
-				this.inputEl.dispatchEvent(new Event('input'));
-				this.inputEl.focus();
-			}
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			new Notice(`Transcription failed: ${message}`);
-		} finally {
-			this.cleanupMediaRecorder();
-			this.setMicButtonState('idle');
-		}
+		this.dictationController.updateVisibility();
 	}
 
 	async onClose(): Promise<void> {
-		this.clearPendingStreamRender();
-		if (this.dictationState === 'recording' && resolveDictationMode(this.getSettings()) === 'os') {
-			void this.dictationService.stopOsDictation();
-		}
-		this.cleanupMediaRecorder();
-		this.dictationService.abort();
+		this.messageRenderer.clearPendingStreamRender();
+		this.dictationController.dispose();
 		this.cliService.abort();
 	}
 }
 
-
+function providerFallbackName(provId: string): string {
+	switch (provId) {
+		case 'copilot': return 'GitHub Copilot';
+		case 'pi': return 'Pi Coding Agent';
+		case 'claude': return 'Claude Code';
+		case 'codex': return 'OpenAI Codex';
+		case 'custom': return 'Custom CLI';
+		default: return 'Google Antigravity';
+	}
+}
