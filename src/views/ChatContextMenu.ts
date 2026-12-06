@@ -1,5 +1,6 @@
 import { App, Menu } from 'obsidian';
 import {
+	ExternalFileExecutionDecision,
 	isFileUrl,
 	openFileUrl,
 	parseFileUrl,
@@ -12,6 +13,7 @@ export interface ChatContextMenuDeps {
 	getContextPath: () => string | undefined;
 	insertIntoNote: (text: string) => void;
 	notify: (message: string) => void;
+	confirmExternalExecution?: (targetPath: string) => Promise<ExternalFileExecutionDecision>;
 }
 
 export function attachChatContextMenu(containerEl: HTMLElement, deps: ChatContextMenuDeps): void {
@@ -32,7 +34,8 @@ export function attachChatContextMenu(containerEl: HTMLElement, deps: ChatContex
 								activeFilePath: deps.getActiveFilePath(),
 								contextPath: deps.getContextPath(),
 								openInNewLeaf: false,
-								notify: deps.notify
+								notify: deps.notify,
+								confirmExternalExecution: deps.confirmExternalExecution
 							});
 						});
 				});
@@ -44,7 +47,8 @@ export function attachChatContextMenu(containerEl: HTMLElement, deps: ChatContex
 								activeFilePath: deps.getActiveFilePath(),
 								contextPath: deps.getContextPath(),
 								openInNewLeaf: true,
-								notify: deps.notify
+								notify: deps.notify,
+								confirmExternalExecution: deps.confirmExternalExecution
 							});
 						});
 				});

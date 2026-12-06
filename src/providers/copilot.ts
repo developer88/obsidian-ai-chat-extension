@@ -217,16 +217,18 @@ export class CopilotProviderAdapter implements CliProviderAdapter {
 	buildPromptArgs(
 		config: ProviderConfig,
 		prompt: string,
-		_options?: SendPromptOptions
+		_options?: SendPromptOptions,
+		ctx?: ProviderExecutionContext
 	): string[] {
 		const args: string[] = [
 			'-p',
 			prompt,
-			'-s',
-			'--allow-all-tools',
-			'--output-format',
-			'text'
+			'-s'
 		];
+		if (ctx?.allowAutoApprove) {
+			args.push('--allow-all-tools');
+		}
+		args.push('--output-format', 'text');
 
 		if (config.selectedModel && config.selectedModel !== 'auto') {
 			args.push('--model', config.selectedModel);

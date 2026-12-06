@@ -75,15 +75,18 @@ export class AntigravityProviderAdapter implements CliProviderAdapter {
 	buildPromptArgs(
 		config: ProviderConfig,
 		prompt: string,
-		_options?: SendPromptOptions
+		_options?: SendPromptOptions,
+		ctx?: ProviderExecutionContext
 	): string[] {
 		const args: string[] = [
 			'-p',
 			prompt,
 			'--output-format',
-			'text',
-			'--dangerously-skip-permissions'
+			'text'
 		];
+		if (ctx?.allowAutoApprove) {
+			args.push('--dangerously-skip-permissions');
+		}
 
 		if (config.selectedModel) {
 			const models = config.cachedModels && config.cachedModels.length > 0

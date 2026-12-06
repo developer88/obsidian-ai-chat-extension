@@ -24,6 +24,7 @@ export interface ProviderExecutionContext {
 	toWslPath: (winPath: string) => string;
 	isVaultFileOrDirectory: (targetPath: string) => { exists: boolean; isDirectory: boolean };
 	getUserHomeDir: () => string;
+	allowAutoApprove?: boolean;
 }
 
 export interface ProviderStreamParser {

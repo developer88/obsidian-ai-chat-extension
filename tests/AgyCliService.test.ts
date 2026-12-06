@@ -20,7 +20,6 @@ function createMockService(initialSettings: Partial<AiChatPluginSettings> = {}) 
 			pi: { ...DEFAULT_SETTINGS.providers.pi },
 			claude: { ...DEFAULT_SETTINGS.providers.claude },
 			codex: { ...DEFAULT_SETTINGS.providers.codex },
-			custom: { ...DEFAULT_SETTINGS.providers.custom },
 			...(initialSettings.providers || {})
 		}
 	};
@@ -314,7 +313,6 @@ Unavailable models
 		assert.deepEqual(parserService.getModelDiscoveryArgs('antigravity'), ['models']);
 		assert.deepEqual(parserService.getModelDiscoveryArgs('claude'), []);
 		assert.deepEqual(parserService.getModelDiscoveryArgs('codex'), []);
-		assert.deepEqual(parserService.getModelDiscoveryArgs('custom'), []);
 	});
 });
 
@@ -395,12 +393,6 @@ describe('AgyCliService - resolveExecution', () => {
 			assert.equal(codexResolved.command, 'cmd.exe');
 			assert.equal(codexResolved.prefixArgs[0], '/c');
 			assert.ok(codexResolved.prefixArgs[1].endsWith('codex') || codexResolved.prefixArgs[1].endsWith('codex.cmd'));
-
-			// custom agent (e.g. super-ai) on win32 defaults to cmd.exe /c super-ai
-			const customConfig = { ...DEFAULT_SETTINGS.providers.custom, cliCommand: 'super-ai' };
-			const customResolved = resolverService.resolveExecution(customConfig, 'custom');
-			assert.equal(customResolved.command, 'cmd.exe');
-			assert.deepEqual(customResolved.prefixArgs, ['/c', 'super-ai']);
 		} finally {
 			Object.defineProperty(process, 'platform', { value: originalPlatform });
 		}
@@ -443,12 +435,6 @@ describe('AgyCliService - resolveExecution', () => {
 			assert.equal(codexUnixResolved.command, 'codex');
 			assert.deepEqual(codexUnixResolved.prefixArgs, []);
 
-			// Custom CLI runs binary directly without cmd.exe
-			const customConfig = { ...DEFAULT_SETTINGS.providers.custom, cliCommand: 'super-ai', useWsl: false };
-			const customResolved = resolverService.resolveExecution(customConfig, 'custom');
-			assert.equal(customResolved.command, 'super-ai');
-			assert.deepEqual(customResolved.prefixArgs, []);
-
 			// Absolute Unix paths (e.g. /usr/local/bin or /opt/homebrew/bin)
 			const homebrewConfig = { ...DEFAULT_SETTINGS.providers.antigravity, cliCommand: '/opt/homebrew/bin/agy', useWsl: false };
 			const homebrewResolved = resolverService.resolveExecution(homebrewConfig, 'antigravity');
@@ -458,42 +444,6 @@ describe('AgyCliService - resolveExecution', () => {
 			Object.defineProperty(process, 'platform', { value: originalPlatform });
 			process.env.HOME = originalHome;
 		}
-	});
-
-	test('custom provider returns empty model discovery without error', async () => {
-		const { service } = createMockService({ activeProvider: 'custom' });
-		const res = await service.fetchAvailableModels('custom');
-		assert.equal(res.success, true);
-		assert.deepEqual(res.models, []);
-		assert.equal(res.isFallback, false);
-	});
-});
-
-describe('AgyCliService - buildCustomCliArgs', () => {
-	test('formats default template "tell {prompt}" into arguments', () => {
-		const args = AgyCliService.buildCustomCliArgs('tell {prompt}', 'Hello world');
-		assert.deepEqual(args, ['tell', 'Hello world']);
-	});
-
-	test('formats prompt when {prompt} is standalone or embedded', () => {
-		const args1 = AgyCliService.buildCustomCliArgs('{prompt}', 'Test prompt');
-		assert.deepEqual(args1, ['Test prompt']);
-
-		const args2 = AgyCliService.buildCustomCliArgs('run --query={prompt}', 'Search query');
-		assert.deepEqual(args2, ['run', '--query=Search query']);
-	});
-
-	test('appends prompt when template omits {prompt}', () => {
-		const args = AgyCliService.buildCustomCliArgs('ask', 'Hello');
-		assert.deepEqual(args, ['ask', 'Hello']);
-	});
-
-	test('falls back to "tell {prompt}" when template is undefined or blank', () => {
-		const args1 = AgyCliService.buildCustomCliArgs(undefined, 'Draft text');
-		assert.deepEqual(args1, ['tell', 'Draft text']);
-
-		const args2 = AgyCliService.buildCustomCliArgs('   ', 'Draft text');
-		assert.deepEqual(args2, ['tell', 'Draft text']);
 	});
 });
 
@@ -626,35 +576,43 @@ describe('AgyCliService - buildPromptArgs', () => {
 		assert.ok(!args.includes('@/nonexistent/file.md'));
 	});
 
-	test('copilot passes -p with prompt string, -s, --allow-all-tools, and --output-format text', () => {
+	test('copilot omits --allow-all-tools by default and includes it when disclaimer permission is accepted', () => {
 		const copilotConfig = {
 			...DEFAULT_SETTINGS.providers.copilot,
 			selectedModel: 'auto'
 		};
-		const args = service.buildPromptArgs('copilot', copilotConfig, 'Summarize this');
-		assert.equal(args[0], '-p');
-		assert.equal(args[1], 'Summarize this');
-		assert.ok(args.includes('-s'));
-		assert.ok(args.includes('--allow-all-tools'));
-		assert.ok(args.includes('--output-format'));
-		assert.ok(args.includes('--model'));
-		assert.ok(args.includes('auto'));
+		const defaultArgs = service.buildPromptArgs('copilot', copilotConfig, 'Summarize this');
+		assert.equal(defaultArgs[0], '-p');
+		assert.equal(defaultArgs[1], 'Summarize this');
+		assert.ok(defaultArgs.includes('-s'));
+		assert.ok(!defaultArgs.includes('--allow-all-tools'));
+		assert.ok(defaultArgs.includes('--output-format'));
+		assert.ok(defaultArgs.includes('--model'));
+		assert.ok(defaultArgs.includes('auto'));
+
+		const { service: consentedService } = createMockService({ hasAcceptedProcessExecutionDisclaimer: true });
+		const consentedArgs = consentedService.buildPromptArgs('copilot', copilotConfig, 'Summarize this');
+		assert.ok(consentedArgs.includes('--allow-all-tools'));
 	});
 
-	test('antigravity passes -p with prompt string, --output-format text, and --dangerously-skip-permissions', () => {
+	test('antigravity omits --dangerously-skip-permissions by default and includes it when disclaimer permission is accepted', () => {
 		const agyConfig = {
 			...DEFAULT_SETTINGS.providers.antigravity,
 			selectedModel: 'gemini-3.8-flash'
 		};
-		const args = service.buildPromptArgs('antigravity', agyConfig, 'Summarize this');
-		assert.equal(args[0], '-p');
-		assert.equal(args[1], 'Summarize this');
-		assert.ok(args.includes('--output-format'));
-		assert.ok(args.includes('--dangerously-skip-permissions'));
-		assert.ok(args.includes('--model'));
+		const defaultArgs = service.buildPromptArgs('antigravity', agyConfig, 'Summarize this');
+		assert.equal(defaultArgs[0], '-p');
+		assert.equal(defaultArgs[1], 'Summarize this');
+		assert.ok(defaultArgs.includes('--output-format'));
+		assert.ok(!defaultArgs.includes('--dangerously-skip-permissions'));
+		assert.ok(defaultArgs.includes('--model'));
+
+		const { service: consentedService } = createMockService({ hasAcceptedProcessExecutionDisclaimer: true });
+		const consentedArgs = consentedService.buildPromptArgs('antigravity', agyConfig, 'Summarize this');
+		assert.ok(consentedArgs.includes('--dangerously-skip-permissions'));
 	});
 
-	test('claude passes -p, --output-format text, --dangerously-skip-permissions, and effort', () => {
+	test('claude omits --dangerously-skip-permissions by default and includes it when disclaimer permission is accepted', () => {
 		const claudeConfig = {
 			...DEFAULT_SETTINGS.providers.claude,
 			selectedModel: 'claude-3-7-sonnet',
@@ -662,21 +620,27 @@ describe('AgyCliService - buildPromptArgs', () => {
 			conversationId: 'session-xyz-123'
 		};
 		const pkgPath = path.resolve('package.json');
-		const args = service.buildPromptArgs('claude', claudeConfig, 'Explain quantum computing', {
+		const defaultArgs = service.buildPromptArgs('claude', claudeConfig, 'Explain quantum computing', {
 			attachedFiles: [pkgPath]
 		});
-		assert.equal(args[0], '-p');
-		assert.ok(args.includes('--output-format'));
-		assert.ok(args.includes('text'));
-		assert.ok(args.includes('--dangerously-skip-permissions'));
-		assert.ok(args.includes('--model'));
-		assert.ok(args.includes('claude-3-7-sonnet'));
-		assert.ok(args.includes('--effort'));
-		assert.ok(args.includes('high'));
+		assert.equal(defaultArgs[0], '-p');
+		assert.ok(defaultArgs.includes('--output-format'));
+		assert.ok(defaultArgs.includes('text'));
+		assert.ok(!defaultArgs.includes('--dangerously-skip-permissions'));
+		assert.ok(defaultArgs.includes('--model'));
+		assert.ok(defaultArgs.includes('claude-3-7-sonnet'));
+		assert.ok(defaultArgs.includes('--effort'));
+		assert.ok(defaultArgs.includes('high'));
 		// Path A: Standalone execution without resume
-		assert.ok(!args.includes('--resume'));
-		assert.ok(args.includes('--add-dir'));
-		assert.ok(args.includes(path.dirname(pkgPath)));
+		assert.ok(!defaultArgs.includes('--resume'));
+		assert.ok(defaultArgs.includes('--add-dir'));
+		assert.ok(defaultArgs.includes(path.dirname(pkgPath)));
+
+		const { service: consentedService } = createMockService({ hasAcceptedProcessExecutionDisclaimer: true });
+		const consentedArgs = consentedService.buildPromptArgs('claude', claudeConfig, 'Explain quantum computing', {
+			attachedFiles: [pkgPath]
+		});
+		assert.ok(consentedArgs.includes('--dangerously-skip-permissions'));
 	});
 
 	test('codex passes exec, --skip-git-repo-check, --json, model reasoning effort, and stdin -', () => {

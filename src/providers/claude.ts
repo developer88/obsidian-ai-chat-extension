@@ -26,9 +26,11 @@ export class ClaudeProviderAdapter implements CliProviderAdapter {
 		const args: string[] = [
 			'-p',
 			'--output-format',
-			'text',
-			'--dangerously-skip-permissions'
+			'text'
 		];
+		if (ctx.allowAutoApprove) {
+			args.push('--dangerously-skip-permissions');
+		}
 
 		if (config.selectedModel) {
 			args.push('--model', config.selectedModel);

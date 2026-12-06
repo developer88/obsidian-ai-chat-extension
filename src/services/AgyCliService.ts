@@ -14,7 +14,6 @@ import {
 	PROVIDER_METADATA
 } from '../types';
 import {
-	buildCustomCliArgs as buildCustomArgsHelper,
 	getCopilotPlanStatus as getCopilotPlanStatusHelper,
 	getCopilotUserCachePath as getCopilotUserCachePathHelper,
 	getLocalCopilotModels as getLocalCopilotModelsHelper,
@@ -230,10 +229,6 @@ export class AgyCliService {
 		return trimmed;
 	}
 
-	public static buildCustomCliArgs(template: string | undefined, prompt: string): string[] {
-		return buildCustomArgsHelper(template, prompt);
-	}
-
 	public static getSpawnEnvironment(): NodeJS.ProcessEnv {
 		// Preserve inherited process environment for spawned CLI processes,
 		// with minimal operational overrides (PAGER=cat, CI=1).
@@ -305,7 +300,8 @@ export class AgyCliService {
 			resolveExecution: (config, providerId, vaultPath) => this.resolveExecution(config, providerId, vaultPath),
 			toWslPath: (winPath) => this.toWslPath(winPath),
 			isVaultFileOrDirectory: (targetPath) => this.isVaultFileOrDirectory(targetPath),
-			getUserHomeDir: () => getUserHomeDir()
+			getUserHomeDir: () => getUserHomeDir(),
+			allowAutoApprove: Boolean(this.getSettings().hasAcceptedProcessExecutionDisclaimer)
 		};
 	}
 
@@ -362,7 +358,6 @@ export class AgyCliService {
 			if (
 				targetProvider === 'pi' ||
 				targetProvider === 'codex' ||
-				targetProvider === 'custom' ||
 				rawCmd.toLowerCase() === 'pi' ||
 				rawCmd.toLowerCase() === 'codex' ||
 				resolvedCmd.toLowerCase().endsWith('.cmd') ||
@@ -440,7 +435,7 @@ export class AgyCliService {
 
 		if (adapter.discoverModels) {
 			const result = await adapter.discoverModels(config, ctx);
-			if (targetProvider !== 'custom' && settings.providers?.[targetProvider]) {
+			if (settings.providers?.[targetProvider]) {
 				settings.providers[targetProvider].cachedModels = result.models;
 				settings.providers[targetProvider].lastRetrieved = Date.now();
 				await this.saveSettings(settings);

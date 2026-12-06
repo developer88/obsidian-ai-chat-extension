@@ -5,7 +5,6 @@ import {
 	ClaudeProviderAdapter,
 	CodexProviderAdapter,
 	CopilotProviderAdapter,
-	CustomProviderAdapter,
 	PiProviderAdapter,
 	collectAttachedDirs,
 	getProviderAdapter,
@@ -39,7 +38,6 @@ describe('Providers - Registry & Adapter Contracts', () => {
 		assert.ok(getProviderAdapter('pi') instanceof PiProviderAdapter);
 		assert.ok(getProviderAdapter('claude') instanceof ClaudeProviderAdapter);
 		assert.ok(getProviderAdapter('codex') instanceof CodexProviderAdapter);
-		assert.ok(getProviderAdapter('custom') instanceof CustomProviderAdapter);
 		assert.ok(getProviderAdapter('unknown' as never) instanceof AntigravityProviderAdapter);
 	});
 
@@ -149,7 +147,7 @@ describe('CodexProviderAdapter', () => {
 	});
 });
 
-describe('CopilotProviderAdapter & CustomProviderAdapter', () => {
+describe('CopilotProviderAdapter & Permission Gating', () => {
 	test('CopilotProviderAdapter.shouldRetryWithFallback triggers only on non-auto unavailable model error', () => {
 		const adapter = new CopilotProviderAdapter();
 		const config = cloneProviderConfig(DEFAULT_PROVIDER_CONFIGS.copilot);
@@ -170,11 +168,21 @@ describe('CopilotProviderAdapter & CustomProviderAdapter', () => {
 		);
 	});
 
-	test('CustomProviderAdapter.discoverModels returns empty non-fallback result', async () => {
-		const adapter = new CustomProviderAdapter();
-		const res = await adapter.discoverModels();
-		assert.equal(res.success, true);
-		assert.equal(res.isFallback, false);
-		assert.deepEqual(res.models, []);
+	test('buildPromptArgs only includes auto-approve flags when allowAutoApprove is true', () => {
+		const agy = new AntigravityProviderAdapter();
+		const copilot = new CopilotProviderAdapter();
+		const claude = new ClaudeProviderAdapter();
+
+		const noApproveCtx = createMockContext({ allowAutoApprove: false });
+		const approveCtx = createMockContext({ allowAutoApprove: true });
+
+		assert.equal(agy.buildPromptArgs(DEFAULT_PROVIDER_CONFIGS.antigravity, 'Hi', undefined, noApproveCtx).includes('--dangerously-skip-permissions'), false);
+		assert.equal(agy.buildPromptArgs(DEFAULT_PROVIDER_CONFIGS.antigravity, 'Hi', undefined, approveCtx).includes('--dangerously-skip-permissions'), true);
+
+		assert.equal(copilot.buildPromptArgs(DEFAULT_PROVIDER_CONFIGS.copilot, 'Hi', undefined, noApproveCtx).includes('--allow-all-tools'), false);
+		assert.equal(copilot.buildPromptArgs(DEFAULT_PROVIDER_CONFIGS.copilot, 'Hi', undefined, approveCtx).includes('--allow-all-tools'), true);
+
+		assert.equal(claude.buildPromptArgs(DEFAULT_PROVIDER_CONFIGS.claude, 'Hi', undefined, noApproveCtx).includes('--dangerously-skip-permissions'), false);
+		assert.equal(claude.buildPromptArgs(DEFAULT_PROVIDER_CONFIGS.claude, 'Hi', undefined, approveCtx).includes('--dangerously-skip-permissions'), true);
 	});
 });

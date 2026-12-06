@@ -36,15 +36,11 @@ export class AntigravitySettingTab extends PluginSettingTab {
 			const provMeta = PROVIDER_METADATA[provId];
 			const provName = provMeta?.name || provId;
 			const defaultCmd = provMeta?.defaultCmd || provId;
-			const defaultExtraFlags = provId === 'copilot'
-				? '--allow-all-tools'
-				: (provId === 'pi'
-					? '--thinking high'
-					: (provId === 'claude'
-						? '--dangerously-skip-permissions'
-						: (provId === 'codex'
-							? '--dangerously-bypass-approvals-and-sandbox'
-							: '--dangerously-skip-permissions')));
+			const defaultExtraFlags = provId === 'pi'
+				? '--thinking high'
+				: (provId === 'codex'
+					? '--search'
+					: '--verbose');
 
 			return {
 				name: provName,
@@ -462,10 +458,10 @@ export class AntigravitySettingTab extends PluginSettingTab {
 					},
 					{
 						name: 'Local process execution permission',
-						desc: 'Acknowledge that Sidecar AI spawns local CLI processes (`agy`, `copilot`, `pi`, `claude`, `codex`) via child_process without API keys.',
+						desc: 'Allow Sidecar AI to spawn local CLI processes (`agy`, `copilot`, `pi`, `claude`, `codex`) via child_process without API keys, and grant supported CLIs non-interactive tool/file/shell permissions (`--dangerously-skip-permissions` / `--allow-all-tools`).',
 						render: (setting: Setting) => {
 							setting.setName('Local process execution permission')
-								.setDesc('Acknowledge that Sidecar AI spawns local CLI processes (`agy`, `copilot`, `pi`, `claude`, `codex`) via child_process without API keys.')
+								.setDesc('Allow Sidecar AI to spawn local CLI processes (`agy`, `copilot`, `pi`, `claude`, `codex`) via child_process without API keys, and grant supported CLIs non-interactive tool/file/shell permissions (`--dangerously-skip-permissions` / `--allow-all-tools`).')
 								.addToggle(toggle => toggle
 									.setValue(this.plugin.settings.hasAcceptedProcessExecutionDisclaimer ?? false)
 									.onChange((value) => {

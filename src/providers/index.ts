@@ -4,7 +4,6 @@ import { ClaudeProviderAdapter } from './claude';
 import type { CliProviderAdapter } from './CliProviderAdapter';
 import { CodexProviderAdapter } from './codex';
 import { CopilotProviderAdapter } from './copilot';
-import { CustomProviderAdapter } from './custom';
 import { PiProviderAdapter } from './pi';
 
 export type {
@@ -28,15 +27,13 @@ export {
 export { PiProviderAdapter, parsePiModels } from './pi';
 export { ClaudeProviderAdapter } from './claude';
 export { CodexProviderAdapter } from './codex';
-export { CustomProviderAdapter, buildCustomCliArgs } from './custom';
 
 export const PROVIDER_ADAPTERS: Record<AiProviderId, CliProviderAdapter> = {
 	antigravity: new AntigravityProviderAdapter(),
 	copilot: new CopilotProviderAdapter(),
 	pi: new PiProviderAdapter(),
 	claude: new ClaudeProviderAdapter(),
-	codex: new CodexProviderAdapter(),
-	custom: new CustomProviderAdapter()
+	codex: new CodexProviderAdapter()
 };
 
 export function getProviderAdapter(providerId: AiProviderId): CliProviderAdapter {

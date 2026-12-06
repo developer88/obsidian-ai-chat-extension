@@ -225,9 +225,6 @@ describe('Multi-Provider E2E & Dynamic Switching', () => {
 			assert.equal(typeof settings.providers[key].useWsl, 'boolean');
 			assert.equal(typeof settings.providers[key].extraCliFlags, 'string');
 		}
-
-		// Ensure custom provider is not in the active provider selection
-		assert.ok(!providerKeys.includes('custom' as any));
 	});
 
 	test('E2E: Sending is strictly blocked when no model is selected or active provider is disabled', () => {
@@ -238,9 +235,6 @@ describe('Multi-Provider E2E & Dynamic Switching', () => {
 			const provConfig = currSettings.providers?.[provId];
 			if (!provConfig || !provConfig.enabled) {
 				return false;
-			}
-			if (provId === 'custom') {
-				return Boolean((provConfig.cliCommand && provConfig.cliCommand.trim().length > 0) || (provConfig.selectedModel && provConfig.selectedModel.trim().length > 0));
 			}
 			return Boolean(provConfig.selectedModel && provConfig.selectedModel.trim().length > 0);
 		}
@@ -275,16 +269,6 @@ describe('Multi-Provider E2E & Dynamic Switching', () => {
 		settings.providers.copilot.enabled = true;
 		settings.providers.copilot.selectedModel = 'claude-3.7-sonnet';
 		assert.equal(hasSelectedModel(settings), true);
-
-		// Case 7: Custom provider with command -> true; without command -> false
-		settings.activeProvider = 'custom';
-		settings.providers.custom.enabled = true;
-		settings.providers.custom.cliCommand = 'my-custom-ai';
-		assert.equal(hasSelectedModel(settings), true);
-
-		settings.providers.custom.cliCommand = '  ';
-		settings.providers.custom.selectedModel = '';
-		assert.equal(hasSelectedModel(settings), false);
 	});
 
 	test('E2E: Ko-fi "Buy me a coffee" badge and URL configuration', () => {
