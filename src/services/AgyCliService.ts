@@ -14,6 +14,13 @@ import {
 	PROVIDER_METADATA
 } from '../types';
 import {
+	DANGEROUS_CLI_COMMAND_REGEX,
+	DANGEROUS_UNQUOTED_ARG_CHARS_REGEX,
+	escapeCmdExeArg,
+	parseAndValidateCliArgs,
+	sanitizeWslDistro
+} from '../utils/cliArgs';
+import {
 	getCopilotPlanStatus as getCopilotPlanStatusHelper,
 	getCopilotUserCachePath as getCopilotUserCachePathHelper,
 	getLocalCopilotModels as getLocalCopilotModelsHelper,
@@ -221,8 +228,8 @@ export class AgyCliService {
 
 	public static sanitizeCliCommand(rawCmd: string, defaultCmd: string): string {
 		const trimmed = (rawCmd || defaultCmd).trim();
-		// Disallow dangerous shell metacharacters that could enable command chaining
-		if (/[;&|`$<>]/.test(trimmed)) {
+		// Disallow dangerous shell metacharacters that could enable command chaining or cmd.exe parsing
+		if (DANGEROUS_CLI_COMMAND_REGEX.test(trimmed)) {
 			console.warn(`[Sidecar AI] Dangerous shell metacharacters detected in CLI command: "${trimmed}". Falling back to default.`);
 			return defaultCmd;
 		}
@@ -238,6 +245,19 @@ export class AgyCliService {
 		});
 
 		const home = getUserHomeDir();
+
+		// Normalize PATH casing: on Windows, process.env often has `Path` instead of `PATH`.
+		// Copying into a plain object and assigning `env.PATH` would leave both `Path` and `PATH` keys.
+		let currentPath = '';
+		for (const key of Object.keys(env)) {
+			if (key.toUpperCase() === 'PATH') {
+				const val = env[key];
+				if (!currentPath && val) {
+					currentPath = val;
+				}
+				delete env[key];
+			}
+		}
 
 		// On macOS/Linux GUI apps (like Obsidian launched via Finder/Dock), PATH often lacks Homebrew and user binaries.
 		// Prepend standard binary paths so node, pi, agy, copilot can be located by /usr/bin/env shebangs.
@@ -255,7 +275,6 @@ export class AgyCliService {
 				'/usr/sbin',
 				'/sbin'
 			].filter(Boolean);
-			const currentPath = env.PATH || env.Path || '';
 			const currentSegments = currentPath.split(':').filter(Boolean);
 			for (const p of extraPaths) {
 				if (!currentSegments.includes(p)) {
@@ -281,7 +300,6 @@ export class AgyCliService {
 				appData ? path.win32.join(appData, 'npm') : ''
 			].filter(Boolean);
 
-			const currentPath = env.PATH || env.Path || '';
 			const currentSegments = currentPath.split(';').filter(Boolean);
 			for (const p of winExtraPaths) {
 				if (!currentSegments.some(s => s.toLowerCase() === p.toLowerCase())) {
@@ -289,6 +307,8 @@ export class AgyCliService {
 				}
 			}
 			env.PATH = currentSegments.join(';');
+		} else if (currentPath) {
+			env.PATH = currentPath;
 		}
 		return env;
 	}
@@ -314,7 +334,11 @@ export class AgyCliService {
 		const rawCmd = AgyCliService.sanitizeCliCommand(config.cliCommand, defaultCmd);
 
 		if (config.useWsl) {
-			const prefixArgs = ['-d', 'Ubuntu'];
+			const prefixArgs: string[] = [];
+			const distro = sanitizeWslDistro(config.wslDistro);
+			if (distro) {
+				prefixArgs.push('-d', distro);
+			}
 			if (vaultPath) {
 				prefixArgs.push('--cd', this.toWslPath(vaultPath));
 			}
@@ -687,14 +711,23 @@ export class AgyCliService {
 		const args = adapter.buildPromptArgs(config, prompt, options, this.getProviderContext());
 
 		// Execution mode if specified
-		if (config.defaultMode && config.defaultMode.trim()) {
-			args.push(`--mode=${config.defaultMode.trim()}`);
+		const trimmedMode = config.defaultMode?.trim();
+		if (trimmedMode) {
+			if (DANGEROUS_UNQUOTED_ARG_CHARS_REGEX.test(trimmedMode) || /['"\s]/.test(trimmedMode)) {
+				console.warn(`[Sidecar AI] Invalid characters detected in defaultMode: "${trimmedMode}". Ignoring.`);
+			} else {
+				args.push(`--mode=${trimmedMode}`);
+			}
 		}
 
-		// Extra user flags
+		// Extra user flags (shell-style quoted tokenization + metacharacter validation)
 		if (config.extraCliFlags && config.extraCliFlags.trim()) {
-			const extra = config.extraCliFlags.trim().split(/\s+/);
-			args.push(...extra);
+			try {
+				const extra = parseAndValidateCliArgs(config.extraCliFlags);
+				args.push(...extra);
+			} catch (err) {
+				console.warn('[Sidecar AI] Invalid extraCliFlags ignored:', err instanceof Error ? err.message : String(err));
+			}
 		}
 
 		return args;
@@ -732,8 +765,11 @@ export class AgyCliService {
 		const args: string[] = [];
 
 		const { command, prefixArgs } = this.resolveExecution(config, providerId, vaultPath);
-		args.push(...prefixArgs);
-		args.push(...this.buildPromptArgs(providerId, config, prompt, options));
+		const promptArgs = this.buildPromptArgs(providerId, config, prompt, options);
+		const safePromptArgs = command === 'cmd.exe'
+			? promptArgs.map(arg => escapeCmdExeArg(arg))
+			: promptArgs;
+		args.push(...prefixArgs, ...safePromptArgs);
 
 		let fullResponse = '';
 		let errorOutput = '';
