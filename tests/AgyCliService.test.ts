@@ -1,13 +1,17 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
+import { EventEmitter } from 'events';
 import { AgyCliService, formatPromptWithHistory, HistoryTurn, getUserHomeDir } from '../src/services/AgyCliService';
 import {
 	AiChatPluginSettings,
 	DEFAULT_SETTINGS,
 	ANTIGRAVITY_MODELS,
 	PI_DEFAULT_MODELS,
-	COPILOT_DEFAULT_MODELS
+	COPILOT_DEFAULT_MODELS,
+	CODEX_DEFAULT_MODELS
 } from '../src/types';
 
 function createMockService(initialSettings: Partial<AiChatPluginSettings> = {}) {
@@ -772,6 +776,219 @@ describe('AgyCliService - Multi-Provider Model Cache & Parallel Refresh', () => 
 		assert.ok(results.claude.models.length > 0);
 	});
 });
+
+describe('AgyCliService - Cache-File Fallback & Schema Resilience', () => {
+	function createTempHomeService(spawner?: any) {
+		const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sidecar-cache-test-'));
+		const currentSettings: AiChatPluginSettings = {
+			...DEFAULT_SETTINGS,
+			providers: {
+				antigravity: { ...DEFAULT_SETTINGS.providers.antigravity },
+				copilot: { ...DEFAULT_SETTINGS.providers.copilot },
+				pi: { ...DEFAULT_SETTINGS.providers.pi },
+				claude: { ...DEFAULT_SETTINGS.providers.claude },
+				codex: { ...DEFAULT_SETTINGS.providers.codex },
+				custom: { ...DEFAULT_SETTINGS.providers.custom }
+			}
+		};
+		const mockApp = {
+			vault: {
+				adapter: { getBasePath: () => tempHome }
+			}
+		} as any;
+
+		const defaultSpawner = (() => {
+			const proc = new EventEmitter() as any;
+			proc.stdout = new EventEmitter();
+			proc.stderr = new EventEmitter();
+			proc.kill = () => true;
+			process.nextTick(() => proc.emit('close', 0, null));
+			return proc;
+		}) as any;
+
+		const service = new AgyCliService(
+			mockApp,
+			() => currentSettings,
+			async (newSettings) => { Object.assign(currentSettings, newSettings); },
+			spawner || defaultSpawner,
+			undefined,
+			() => tempHome
+		);
+
+		return {
+			tempHome,
+			service,
+			cleanup: () => fs.rmSync(tempHome, { recursive: true, force: true })
+		};
+	}
+
+	test('Codex falls back to CODEX_DEFAULT_MODELS with isFallback=true when models_cache.json is missing', async () => {
+		const { service, cleanup } = createTempHomeService();
+		try {
+			const res = await service.fetchAvailableModels('codex');
+			assert.equal(res.success, true);
+			assert.equal(res.isFallback, true);
+			assert.deepEqual(res.models, CODEX_DEFAULT_MODELS);
+			assert.equal(res.error, undefined);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test('Codex falls back with descriptive error when models_cache.json has invalid JSON', async () => {
+		const { tempHome, service, cleanup } = createTempHomeService();
+		try {
+			const codexDir = path.join(tempHome, '.codex');
+			fs.mkdirSync(codexDir, { recursive: true });
+			fs.writeFileSync(path.join(codexDir, 'models_cache.json'), '{ invalid json', 'utf8');
+
+			const res = await service.fetchAvailableModels('codex');
+			assert.equal(res.success, true);
+			assert.equal(res.isFallback, true);
+			assert.deepEqual(res.models, CODEX_DEFAULT_MODELS);
+			assert.ok(res.error?.includes('unreadable or invalid JSON'));
+		} finally {
+			cleanup();
+		}
+	});
+
+	test('Codex falls back with descriptive error when models_cache.json schema changes', async () => {
+		const { tempHome, service, cleanup } = createTempHomeService();
+		try {
+			const codexDir = path.join(tempHome, '.codex');
+			fs.mkdirSync(codexDir, { recursive: true });
+			fs.writeFileSync(path.join(codexDir, 'models_cache.json'), JSON.stringify({ data: [{ id: 'gpt-6' }] }), 'utf8');
+
+			const res = await service.fetchAvailableModels('codex');
+			assert.equal(res.success, true);
+			assert.equal(res.isFallback, true);
+			assert.deepEqual(res.models, CODEX_DEFAULT_MODELS);
+			assert.ok(res.error?.includes('unrecognized schema'));
+		} finally {
+			cleanup();
+		}
+	});
+
+	test('Codex parses valid models_cache.json and prepends config.toml model', async () => {
+		const { tempHome, service, cleanup } = createTempHomeService();
+		try {
+			const codexDir = path.join(tempHome, '.codex');
+			fs.mkdirSync(codexDir, { recursive: true });
+			fs.writeFileSync(path.join(codexDir, 'models_cache.json'), JSON.stringify({
+				models: [
+					{
+						slug: 'gpt-6-luna',
+						display_name: 'GPT-6 Luna',
+						visibility: 'list',
+						supported_in_api: true,
+						default_reasoning_level: 'medium',
+						supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'high' }]
+					},
+					{
+						slug: 'hidden-model',
+						visibility: 'hide',
+						supported_in_api: true
+					}
+				]
+			}), 'utf8');
+			fs.writeFileSync(path.join(codexDir, 'config.toml'), "model = 'custom-codex-model'\n", 'utf8');
+
+			const res = await service.fetchAvailableModels('codex');
+			assert.equal(res.success, true);
+			assert.equal(res.isFallback, false);
+			assert.equal(res.error, undefined);
+			assert.equal(res.models.length, 2);
+			assert.equal(res.models[0].id, 'custom-codex-model');
+			assert.equal(res.models[1].id, 'gpt-6-luna');
+			assert.deepEqual(res.models[1].efforts, ['Low', 'Medium', 'High']);
+			assert.equal(res.models[1].defaultEffort, 'Medium');
+		} finally {
+			cleanup();
+		}
+	});
+
+	test('Copilot getLocalCopilotModels (Ollama probe) is removed', () => {
+		const { service, cleanup } = createTempHomeService();
+		try {
+			assert.equal((service as any).getLocalCopilotModels, undefined);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test('Copilot getCopilotPlanStatus handles missing, free, and malformed copilot-user-cache.json', () => {
+		const { tempHome, service, cleanup } = createTempHomeService();
+		try {
+			// Missing cache -> defaults to { isFree: false }
+			assert.deepEqual(service.getCopilotPlanStatus(), { isFree: false });
+
+			const cacheDir = path.join(tempHome, '.cache', 'copilot');
+			fs.mkdirSync(cacheDir, { recursive: true });
+			const cacheFile = path.join(cacheDir, 'copilot-user-cache.json');
+
+			// Free plan with // comments
+			fs.writeFileSync(cacheFile, '// comment\n{"copilotUserCache":{"u":{"response":{"access_type_sku":"free_limited_copilot"}}}}', 'utf8');
+			assert.deepEqual(service.getCopilotPlanStatus(), { isFree: true });
+
+			// Unexpected schema -> falls back to { isFree: false }
+			fs.writeFileSync(cacheFile, '{"unexpected": true}', 'utf8');
+			assert.deepEqual(service.getCopilotPlanStatus(), { isFree: false });
+
+			// Corrupt JSON -> falls back to { isFree: false }
+			fs.writeFileSync(cacheFile, '{not valid json', 'utf8');
+			assert.deepEqual(service.getCopilotPlanStatus(), { isFree: false });
+		} finally {
+			cleanup();
+		}
+	});
+
+	test('Antigravity checkAuthStatus ignores corrupt oauth_creds.json and falls back to CLI probe', async () => {
+		const unauthSpawner = (() => {
+			const proc = new EventEmitter() as any;
+			proc.stdout = new EventEmitter();
+			proc.stderr = new EventEmitter();
+			proc.kill = () => true;
+			process.nextTick(() => {
+				proc.stderr.emit('data', Buffer.from('Not authenticated. Please sign in.'));
+				proc.emit('close', 1, null);
+			});
+			return proc;
+		}) as any;
+
+		const { tempHome, service, cleanup } = createTempHomeService(unauthSpawner);
+		try {
+			const geminiDir = path.join(tempHome, '.gemini');
+			fs.mkdirSync(geminiDir, { recursive: true });
+			fs.writeFileSync(path.join(geminiDir, 'oauth_creds.json'), '{corrupt', 'utf8');
+
+			const auth = await service.checkAuthStatus('antigravity');
+			assert.equal(auth.loggedIn, false);
+			assert.ok(auth.error?.includes('not signed in'));
+		} finally {
+			cleanup();
+		}
+	});
+
+	test('parseAntigravityModels groups xhigh effort level with low/medium/high', () => {
+		const { service, cleanup } = createTempHomeService();
+		try {
+			const raw = [
+				'gemini-4-neon-low\tGemini 4 Neon (Low)',
+				'gemini-4-neon-medium\tGemini 4 Neon (Medium)',
+				'gemini-4-neon-high\tGemini 4 Neon (High)',
+				'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)'
+			].join('\n');
+			const parsed = (service as any).parseAntigravityModels(raw);
+			assert.equal(parsed.length, 1);
+			assert.equal(parsed[0].id, 'gemini-4-neon');
+			assert.deepEqual(parsed[0].efforts, ['Low', 'Medium', 'High', 'Xhigh']);
+			assert.equal(parsed[0].effortModelMap.xhigh, 'gemini-4-neon-xhigh');
+		} finally {
+			cleanup();
+		}
+	});
+});
+
 
 
 

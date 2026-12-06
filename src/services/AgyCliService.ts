@@ -1,6 +1,5 @@
 import { spawn, ChildProcess } from 'child_process';
 import { existsSync, readFileSync, statSync } from 'fs';
-import * as http from 'http';
 import { homedir } from 'os';
 import * as path from 'path';
 import type { App } from 'obsidian';
@@ -132,7 +131,8 @@ export class AgyCliService {
 		private getSettings: () => AiChatPluginSettings,
 		private saveSettings: (settings: AiChatPluginSettings) => Promise<void>,
 		private spawner: typeof spawn = spawn,
-		private onNotice?: (message: string) => void
+		private onNotice?: (message: string) => void,
+		private getHomeDir: () => string = getUserHomeDir
 	) {}
 
 	public getActiveProviderConfig(): ProviderConfig {
@@ -548,7 +548,7 @@ export class AgyCliService {
 					// gh binary not present, proceed
 				}
 
-				const home = getUserHomeDir();
+				const home = this.getHomeDir();
 				const copilotDir = home ? path.join(home, '.copilot') : '';
 				const hasCopilotConfig = copilotDir && existsSync(copilotDir) && (
 					existsSync(path.join(copilotDir, 'config.json')) ||
@@ -571,12 +571,23 @@ export class AgyCliService {
 
 		if (targetProvider === 'antigravity') {
 			try {
-				const home = getUserHomeDir();
+				const home = this.getHomeDir();
 				const oauthPath = home ? path.join(home, '.gemini', 'oauth_creds.json') : '';
 				const googleAccountsPath = home ? path.join(home, '.gemini', 'google_accounts.json') : '';
-				const hasCredsFile = (oauthPath && existsSync(oauthPath)) || (googleAccountsPath && existsSync(googleAccountsPath));
+				const hasValidCredsFile = [oauthPath, googleAccountsPath].some((filePath) => {
+					if (!filePath || !existsSync(filePath)) return false;
+					try {
+						const raw = readFileSync(filePath, 'utf8').trim();
+						if (!raw) return false;
+						const parsed: unknown = JSON.parse(raw);
+						return parsed !== null && typeof parsed === 'object' && Object.keys(parsed).length > 0;
+					} catch (e) {
+						console.warn(`[Sidecar AI] Could not parse Antigravity auth file (${filePath}):`, e);
+						return false;
+					}
+				});
 
-				if (hasCredsFile) {
+				if (hasValidCredsFile) {
 					return { loggedIn: true };
 				}
 
@@ -643,62 +654,14 @@ export class AgyCliService {
 			};
 		}
 		if (targetProvider === 'codex') {
-			let models: ModelDefinition[] = [];
-			try {
-				const home = getUserHomeDir();
-				const cachePath = home ? path.join(home, '.codex', 'models_cache.json') : '';
-				if (cachePath && existsSync(cachePath)) {
-					const cacheRaw = readFileSync(cachePath, 'utf8');
-					interface RawCodexCacheModel {
-						slug: string;
-						display_name?: string;
-						visibility?: string;
-						supported_in_api?: boolean;
-						default_reasoning_level?: string;
-						supported_reasoning_levels?: Array<{ effort?: string }>;
-					}
-					interface RawCodexCache {
-						models?: RawCodexCacheModel[];
-					}
-					const cacheData = JSON.parse(cacheRaw) as RawCodexCache;
-					if (Array.isArray(cacheData?.models)) {
-						const visible = cacheData.models.filter(m =>
-							(m.visibility === 'list' || (m.visibility !== 'hide' && m.visibility !== undefined)) && m.supported_in_api !== false
-						);
-						models = visible.map(m => {
-							const efforts: string[] = Array.isArray(m.supported_reasoning_levels)
-								? m.supported_reasoning_levels.map((r) => {
-									const eff = String(r.effort || '');
-									return eff.charAt(0).toUpperCase() + eff.slice(1);
-								})
-								: [];
-							const defaultEffortRaw = m.default_reasoning_level ? String(m.default_reasoning_level) : '';
-							const defaultEffort = defaultEffortRaw
-								? defaultEffortRaw.charAt(0).toUpperCase() + defaultEffortRaw.slice(1)
-								: (efforts[0] || undefined);
-							return {
-								id: m.slug,
-								label: m.display_name || m.slug,
-								efforts,
-								defaultEffort
-							};
-						});
-					}
-				}
-			} catch (e) {
-				console.warn('[Sidecar AI] Error reading Codex models_cache.json:', e);
-			}
-
-			if (models.length === 0) {
-				models = [...CODEX_DEFAULT_MODELS];
-			}
+			const home = this.getHomeDir();
+			const { models, usedFallback, cacheError } = this.readCodexModelsCache(home);
 
 			try {
-				const home = getUserHomeDir();
 				const configPath = home ? path.join(home, '.codex', 'config.toml') : '';
 				if (configPath && existsSync(configPath)) {
 					const content = readFileSync(configPath, 'utf8');
-					const modelMatch = content.match(/^\s*model\s*=\s*"([^"]+)"/m);
+					const modelMatch = content.match(/^\s*model\s*=\s*["']([^"'\r\n]+)["']/m);
 					if (modelMatch && modelMatch[1]) {
 						const configuredModel = modelMatch[1].trim();
 						const existingIdx = models.findIndex(m => m.id === configuredModel);
@@ -715,8 +678,8 @@ export class AgyCliService {
 						}
 					}
 				}
-			} catch {
-				// Ignore config file reading error
+			} catch (e) {
+				console.warn('[Sidecar AI] Error reading Codex config.toml:', e);
 			}
 			const auth = await this.checkAuthStatus('codex');
 			if (settings.providers?.[targetProvider]) {
@@ -727,8 +690,8 @@ export class AgyCliService {
 			return {
 				success: true,
 				models,
-				isFallback: !auth.loggedIn,
-				error: auth.error
+				isFallback: usedFallback || !auth.loggedIn,
+				error: auth.error || cacheError
 			};
 		}
 		const defaultModelsForProvider = targetProvider === 'antigravity'
@@ -787,12 +750,6 @@ export class AgyCliService {
 							if (targetProvider === 'copilot') {
 								const planStatus = this.getCopilotPlanStatus();
 								parsed = this.parseCopilotModels(output, planStatus.isFree);
-								const localModels = await this.getLocalCopilotModels();
-								for (const lm of localModels) {
-									if (!parsed.some(m => m.id === lm.id)) {
-										parsed.push(lm);
-									}
-								}
 							} else if (targetProvider === 'pi') {
 								parsed = this.parsePiModels(output);
 							} else {
@@ -919,11 +876,97 @@ export class AgyCliService {
 		return results as Record<AiProviderId, ModelDiscoveryResult>;
 	}
 
+	private readCodexModelsCache(home: string): { models: ModelDefinition[]; usedFallback: boolean; cacheError?: string } {
+		const cachePath = home ? path.join(home, '.codex', 'models_cache.json') : '';
+		if (!cachePath || !existsSync(cachePath)) {
+			return { models: [...CODEX_DEFAULT_MODELS], usedFallback: true };
+		}
+
+		try {
+			const cacheRaw = readFileSync(cachePath, 'utf8');
+			interface RawCodexCacheModel {
+				slug?: unknown;
+				display_name?: unknown;
+				visibility?: unknown;
+				supported_in_api?: unknown;
+				default_reasoning_level?: unknown;
+				supported_reasoning_levels?: Array<{ effort?: unknown }>;
+			}
+			interface RawCodexCache {
+				models?: unknown;
+			}
+			const cacheData = JSON.parse(cacheRaw) as RawCodexCache;
+			if (!cacheData || typeof cacheData !== 'object' || !Array.isArray(cacheData.models)) {
+				console.warn('[Sidecar AI] Unexpected schema in Codex models_cache.json: missing models array.');
+				return {
+					models: [...CODEX_DEFAULT_MODELS],
+					usedFallback: true,
+					cacheError: 'Codex models cache has an unrecognized schema; using built-in default models.'
+				};
+			}
+
+			const rawModels = cacheData.models as RawCodexCacheModel[];
+			const visible = rawModels.filter((m): m is RawCodexCacheModel & { slug: string } =>
+				Boolean(m) &&
+				typeof m === 'object' &&
+				typeof m.slug === 'string' &&
+				m.slug.trim().length > 0 &&
+				(m.visibility === 'list' || (m.visibility !== 'hide' && m.visibility !== undefined)) &&
+				m.supported_in_api !== false
+			);
+
+			const models: ModelDefinition[] = visible.map(m => {
+				const slug = m.slug.trim();
+				const efforts: string[] = Array.isArray(m.supported_reasoning_levels)
+					? m.supported_reasoning_levels
+						.map((r) => (r && typeof r.effort === 'string' ? r.effort.trim() : ''))
+						.filter((eff): eff is string => eff.length > 0)
+						.map((eff) => eff.charAt(0).toUpperCase() + eff.slice(1))
+					: [];
+				const defaultEffortRaw = typeof m.default_reasoning_level === 'string' ? m.default_reasoning_level.trim() : '';
+				const defaultEffort = defaultEffortRaw
+					? defaultEffortRaw.charAt(0).toUpperCase() + defaultEffortRaw.slice(1)
+					: (efforts[0] || undefined);
+				const label = typeof m.display_name === 'string' && m.display_name.trim()
+					? m.display_name.trim()
+					: slug;
+				return {
+					id: slug,
+					label,
+					efforts,
+					defaultEffort
+				};
+			});
+
+			if (models.length === 0) {
+				const hasAnySlug = rawModels.some(m => Boolean(m) && typeof m === 'object' && typeof m.slug === 'string' && m.slug.trim().length > 0);
+				if (rawModels.length > 0 && !hasAnySlug) {
+					console.warn('[Sidecar AI] Codex models_cache.json contained no valid model entries.');
+					return {
+						models: [...CODEX_DEFAULT_MODELS],
+						usedFallback: true,
+						cacheError: 'Codex models cache contained no valid models; using built-in default models.'
+					};
+				}
+				return { models: [...CODEX_DEFAULT_MODELS], usedFallback: true };
+			}
+
+			return { models, usedFallback: false };
+		} catch (e) {
+			console.warn('[Sidecar AI] Error reading Codex models_cache.json:', e);
+			return {
+				models: [...CODEX_DEFAULT_MODELS],
+				usedFallback: true,
+				cacheError: 'Codex models cache is unreadable or invalid JSON; using built-in default models.'
+			};
+		}
+	}
+
 	public getCopilotUserCachePath(): string | null {
-		const home = getUserHomeDir();
+		const home = this.getHomeDir();
 		const candidates: string[] = [];
 
-		if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+		if (this.getHomeDir === getUserHomeDir && process.platform === 'win32' && process.env.LOCALAPPDATA) {
 			candidates.push(path.join(process.env.LOCALAPPDATA, 'copilot', 'copilot-user-cache.json'));
 		}
 		if (home) {
@@ -960,66 +1003,23 @@ export class AgyCliService {
 				}
 				const data = JSON.parse(cleaned) as CopilotUserCacheFile;
 				const cacheMap = data?.copilotUserCache;
-				if (cacheMap && typeof cacheMap === 'object') {
-					for (const entry of Object.values(cacheMap)) {
-						const resp = entry?.response;
-						if (resp) {
-							if (resp.access_type_sku === 'free_limited_copilot' || resp.quota_snapshots?.premium_interactions?.has_quota === false) {
-								return { isFree: true };
-							}
+				if (!cacheMap || typeof cacheMap !== 'object' || Array.isArray(cacheMap)) {
+					console.warn('[Sidecar AI] Unexpected schema in copilot-user-cache.json; assuming standard Copilot plan.');
+					return { isFree: false };
+				}
+				for (const entry of Object.values(cacheMap)) {
+					const resp = entry?.response;
+					if (resp && typeof resp === 'object') {
+						if (resp.access_type_sku === 'free_limited_copilot' || resp.quota_snapshots?.premium_interactions?.has_quota === false) {
+							return { isFree: true };
 						}
 					}
 				}
 			}
-		} catch {
-			// ignore error
+		} catch (e) {
+			console.warn('[Sidecar AI] Error reading copilot-user-cache.json:', e);
 		}
 		return { isFree: false };
-	}
-
-	public async getLocalCopilotModels(): Promise<ModelDefinition[]> {
-		return new Promise((resolve) => {
-			try {
-				const req = http.get('http://127.0.0.1:11434/api/tags', { timeout: 600 }, (res) => {
-					if (res.statusCode !== 200) {
-						resolve([]);
-						return;
-					}
-					let body = '';
-					res.on('data', (chunk: Buffer | string) => { body += chunk.toString(); });
-					res.on('end', () => {
-						try {
-							interface OllamaTagsResponse {
-								models?: Array<{ name?: string }>;
-							}
-							const data = JSON.parse(body) as OllamaTagsResponse;
-							if (Array.isArray(data?.models)) {
-								const models: ModelDefinition[] = data.models
-									.map(m => m.name?.trim())
-									.filter((n): n is string => Boolean(n))
-									.map(name => ({
-										id: name,
-										label: `${name} (Local)`,
-										efforts: []
-									}));
-								resolve(models);
-								return;
-							}
-						} catch {
-							// ignore
-						}
-						resolve([]);
-					});
-				});
-				req.on('error', () => resolve([]));
-				req.on('timeout', () => {
-					req.destroy();
-					resolve([]);
-				});
-			} catch {
-				resolve([]);
-			}
-		});
 	}
 
 	public parseCopilotModels(rawOutput: string, isFreePlan = false): ModelDefinition[] {
@@ -1105,14 +1105,14 @@ export class AgyCliService {
 
 			if (!id) continue;
 
-			const effortMatch = id.match(/^(.*?)-(low|medium|high|max)$/i);
+			const effortMatch = id.match(/^(.*?)-(low|medium|high|xhigh|max)$/i);
 			if (effortMatch) {
 				const baseId = effortMatch[1];
 				const effortRaw = effortMatch[2].toLowerCase();
 				const effortTitle = effortRaw.charAt(0).toUpperCase() + effortRaw.slice(1);
 
 				if (!grouped.has(baseId)) {
-					const baseLabel = label.replace(/\s*\((low|medium|high|max)\)/i, '').trim();
+					const baseLabel = label.replace(/\s*\((low|medium|high|xhigh|max)\)/i, '').trim();
 					grouped.set(baseId, { label: baseLabel, efforts: [], map: {} });
 				}
 				const item = grouped.get(baseId)!;
