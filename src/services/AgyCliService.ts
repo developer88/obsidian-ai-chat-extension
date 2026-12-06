@@ -166,7 +166,7 @@ export class AgyCliService {
 		if (proc && !proc.killed) {
 			try {
 				proc.kill('SIGINT');
-				const timer = setTimeout(() => {
+				const timer = window.setTimeout(() => {
 					if (proc.exitCode == null && proc.signalCode == null) {
 						try {
 							proc.kill('SIGTERM');
@@ -175,11 +175,8 @@ export class AgyCliService {
 						}
 					}
 				}, 400);
-				if (typeof timer.unref === 'function') {
-					timer.unref();
-				}
 				if (typeof proc.once === 'function') {
-					const clear = () => clearTimeout(timer);
+					const clear = () => window.clearTimeout(timer);
 					proc.once('close', clear);
 					proc.once('exit', clear);
 				}

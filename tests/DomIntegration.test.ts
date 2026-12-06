@@ -38,6 +38,16 @@ function createSettings(overrides: Partial<AiChatPluginSettings> = {}): AiChatPl
 }
 
 describe('AgyCliService - abort() & sendPrompt() Promise lifecycle', () => {
+	let ctx: ObsidianDomTestContext;
+
+	beforeEach(() => {
+		ctx = installObsidianDomHarness();
+	});
+
+	afterEach(() => {
+		ctx.cleanup();
+	});
+
 	test('abort() captures process synchronously, sends SIGINT, and falls back to SIGTERM after 400ms if still alive', async () => {
 		let proc: MockChildProcess | null = null;
 		const settings = createSettings({ activeProvider: 'antigravity' });
