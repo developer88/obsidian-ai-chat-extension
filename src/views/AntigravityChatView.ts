@@ -51,6 +51,11 @@ export class AntigravityChatView extends ItemView {
 	private sessionBadgeEl!: HTMLElement;
 	private refreshModelsBtn!: HTMLElement;
 	private customProviderBadge!: HTMLElement;
+	private static readonly STREAM_RENDER_THROTTLE_MS = 80;
+	private renderSeqMap = new WeakMap<HTMLElement, number>();
+	private streamRenderTimer: number | null = null;
+	private pendingStreamRender: { msgRow: HTMLElement; content: string } | null = null;
+	private lastStreamRenderTime = 0;
 	private isStreaming = false;
 	private includeActiveNote = true;
 	private includeContext = true;
@@ -645,6 +650,7 @@ export class AntigravityChatView extends ItemView {
 	}
 
 	public restartSession(): void {
+		this.clearPendingStreamRender();
 		this.cliService.resetSession();
 		this.isStreaming = false;
 		this.setSendButtonState(false);
@@ -829,38 +835,42 @@ export class AntigravityChatView extends ItemView {
 
 		let accumulatedResponse = '';
 
-		await this.cliService.sendPrompt(fullPromptForCli, {
-			onToken: (chunk: string) => {
-				accumulatedResponse += chunk;
-				assistantMsg.content = accumulatedResponse;
-				this.updateAssistantMessageContent(assistantMsgEl, accumulatedResponse);
-				this.scrollToBottom();
-			},
-			onConversationId: (id: string) => {
-				this.updateSessionBadge(`ID: ${id.slice(0, 6)}`);
-			},
-			onComplete: (fullText: string, convId?: string) => {
-				this.isStreaming = false;
-				assistantMsg.isStreaming = false;
-				assistantMsg.content = fullText || accumulatedResponse;
-				this.updateAssistantMessageContent(assistantMsgEl, assistantMsg.content, true);
-				this.setSendButtonState(false);
-				if (convId) {
-					this.updateSessionBadge(`ID: ${convId.slice(0, 6)}`);
+		try {
+			await this.cliService.sendPrompt(fullPromptForCli, {
+				onToken: (chunk: string) => {
+					accumulatedResponse += chunk;
+					assistantMsg.content = accumulatedResponse;
+					this.updateAssistantMessageContent(assistantMsgEl, accumulatedResponse);
+					this.scrollToBottom();
+				},
+				onConversationId: (id: string) => {
+					this.updateSessionBadge(`ID: ${id.slice(0, 6)}`);
+				},
+				onComplete: (fullText: string, convId?: string) => {
+					this.isStreaming = false;
+					assistantMsg.isStreaming = false;
+					assistantMsg.content = fullText || accumulatedResponse;
+					this.updateAssistantMessageContent(assistantMsgEl, assistantMsg.content, true);
+					this.setSendButtonState(false);
+					if (convId) {
+						this.updateSessionBadge(`ID: ${convId.slice(0, 6)}`);
+					}
+					this.scrollToBottom();
+				},
+				onError: (errorMsg: string) => {
+					this.isStreaming = false;
+					assistantMsg.isStreaming = false;
+					assistantMsg.role = 'error';
+					const cleanError = errorMsg.replace(/^Error:\s*/i, '');
+					assistantMsg.content = `⚠️ **Error**: ${cleanError}`;
+					this.updateAssistantMessageContent(assistantMsgEl, assistantMsg.content, true);
+					this.setSendButtonState(false);
+					this.scrollToBottom();
 				}
-				this.scrollToBottom();
-			},
-			onError: (errorMsg: string) => {
-				this.isStreaming = false;
-				assistantMsg.isStreaming = false;
-				assistantMsg.role = 'error';
-				const cleanError = errorMsg.replace(/^Error:\s*/i, '');
-				assistantMsg.content = `⚠️ **Error**: ${cleanError}`;
-				this.updateAssistantMessageContent(assistantMsgEl, assistantMsg.content, true);
-				this.setSendButtonState(false);
-				this.scrollToBottom();
-			}
-		}, { attachedFiles });
+			}, { attachedFiles });
+		} catch {
+			// Error state is already handled via the onError callback.
+		}
 	}
 
 	private setSendButtonState(streaming: boolean): void {
@@ -993,7 +1003,7 @@ export class AntigravityChatView extends ItemView {
 				this.renderWaitingIndicator(contentDiv);
 				indicatorDiv.setCssStyles({ display: 'none' });
 			} else {
-				this.renderMarkdownTo(contentDiv, msg.content);
+				void this.renderMarkdownTo(contentDiv, msg.content, !msg.isStreaming);
 				if (msg.isStreaming) {
 					this.renderStreamingWorkingIndicator(indicatorDiv);
 				} else {
@@ -1008,12 +1018,22 @@ export class AntigravityChatView extends ItemView {
 	}
 
 	private renderWaitingIndicator(targetEl: HTMLElement): void {
+		const seq = (this.renderSeqMap.get(targetEl) ?? 0) + 1;
+		this.renderSeqMap.set(targetEl, seq);
 		targetEl.empty();
 		const indicator = targetEl.createDiv({ cls: 'agy-typing-indicator' });
 		indicator.createSpan({ cls: 'agy-typing-dot' });
 		indicator.createSpan({ cls: 'agy-typing-dot' });
 		indicator.createSpan({ cls: 'agy-typing-dot' });
 		indicator.createSpan({ cls: 'agy-typing-label', text: 'Thinking...' });
+	}
+
+	private clearPendingStreamRender(): void {
+		if (this.streamRenderTimer !== null) {
+			window.clearTimeout(this.streamRenderTimer);
+			this.streamRenderTimer = null;
+		}
+		this.pendingStreamRender = null;
 	}
 
 	private renderStreamingWorkingIndicator(targetEl: HTMLElement): void {
@@ -1046,20 +1066,40 @@ export class AntigravityChatView extends ItemView {
 			}
 
 			if (!content) {
+				this.clearPendingStreamRender();
 				this.renderWaitingIndicator(contentDiv);
 				if (indicatorDiv) {
 					indicatorDiv.setCssStyles({ display: 'none' });
 				}
 			} else {
-				contentDiv.empty();
-				this.renderMarkdownTo(contentDiv, content);
 				if (indicatorDiv) {
 					this.renderStreamingWorkingIndicator(indicatorDiv);
 				}
+				const now = Date.now();
+				const elapsed = now - this.lastStreamRenderTime;
+				if (elapsed >= AntigravityChatView.STREAM_RENDER_THROTTLE_MS && !this.streamRenderTimer) {
+					this.lastStreamRenderTime = now;
+					void this.renderMarkdownTo(contentDiv, content);
+				} else {
+					this.pendingStreamRender = { msgRow, content };
+					if (this.streamRenderTimer === null) {
+						const delay = Math.max(0, AntigravityChatView.STREAM_RENDER_THROTTLE_MS - elapsed);
+						this.streamRenderTimer = window.setTimeout(() => {
+							this.streamRenderTimer = null;
+							const pending = this.pendingStreamRender;
+							this.pendingStreamRender = null;
+							if (!pending) return;
+							const target = pending.msgRow.querySelector<HTMLElement>('.agy-assistant-content');
+							if (!target) return;
+							this.lastStreamRenderTime = Date.now();
+							void this.renderMarkdownTo(target, pending.content);
+						}, delay);
+					}
+				}
 			}
 		} else {
-			contentDiv.empty();
-			this.renderMarkdownTo(contentDiv, content);
+			this.clearPendingStreamRender();
+			void this.renderMarkdownTo(contentDiv, content, true);
 
 			if (indicatorDiv) {
 				indicatorDiv.remove();
@@ -1072,7 +1112,6 @@ export class AntigravityChatView extends ItemView {
 				}
 			}
 
-			this.attachCodeBlockActions(contentDiv);
 			this.attachAssistantMessageActions(msgRow, content);
 		}
 	}
@@ -1245,17 +1284,29 @@ export class AntigravityChatView extends ItemView {
 		});
 	}
 
-	private renderMarkdownTo(targetEl: HTMLElement, markdownText: string): void {
+	private async renderMarkdownTo(targetEl: HTMLElement, markdownText: string, attachCodeActions = false): Promise<void> {
+		const seq = (this.renderSeqMap.get(targetEl) ?? 0) + 1;
+		this.renderSeqMap.set(targetEl, seq);
 		const linkifiedText = linkifyFileUrls(markdownText || '');
-		void MarkdownRenderer.render(
+		const tempEl = createDiv();
+		await MarkdownRenderer.render(
 			this.app,
 			linkifiedText,
-			targetEl,
+			tempEl,
 			this.currentActiveContext?.path || '',
 			this
-		).then(() => {
-			decorateFileLinks(targetEl);
-		});
+		);
+		if (this.renderSeqMap.get(targetEl) !== seq) {
+			return;
+		}
+		targetEl.empty();
+		while (tempEl.firstChild) {
+			targetEl.appendChild(tempEl.firstChild);
+		}
+		decorateFileLinks(targetEl);
+		if (attachCodeActions) {
+			this.attachCodeBlockActions(targetEl);
+		}
 	}
 
 	private attachCodeBlockActions(container: HTMLElement): void {
@@ -1393,7 +1444,7 @@ export class AntigravityChatView extends ItemView {
 	private async startLocalRecording(): Promise<void> {
 		const settings = this.getSettings();
 		if (!settings.sttCliCommand?.trim()) {
-			new Notice('Please configure a Local STT CLI command in Sidecar AI settings, or switch Dictation mode to OS dictation.');
+			new Notice('Please configure a local STT CLI command in Sidecar AI settings, or switch dictation mode to OS dictation.');
 			return;
 		}
 
@@ -1496,6 +1547,7 @@ export class AntigravityChatView extends ItemView {
 	}
 
 	async onClose(): Promise<void> {
+		this.clearPendingStreamRender();
 		if (this.dictationState === 'recording' && resolveDictationMode(this.getSettings()) === 'os') {
 			void this.dictationService.stopOsDictation();
 		}

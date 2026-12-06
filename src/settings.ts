@@ -462,10 +462,10 @@ export class AntigravitySettingTab extends PluginSettingTab {
 					},
 					{
 						name: 'Local process execution permission',
-						desc: 'Acknowledge that Sidecar AI spawns local CLI processes (agy, copilot, pi, claude, codex) via child_process without API keys.',
+						desc: 'Acknowledge that Sidecar AI spawns local CLI processes (`agy`, `copilot`, `pi`, `claude`, `codex`) via child_process without API keys.',
 						render: (setting: Setting) => {
 							setting.setName('Local process execution permission')
-								.setDesc('Acknowledge that Sidecar AI spawns local CLI processes (agy, copilot, pi, claude, codex) via child_process without API keys.')
+								.setDesc('Acknowledge that Sidecar AI spawns local CLI processes (`agy`, `copilot`, `pi`, `claude`, `codex`) via child_process without API keys.')
 								.addToggle(toggle => toggle
 									.setValue(this.plugin.settings.hasAcceptedProcessExecutionDisclaimer ?? false)
 									.onChange((value) => {

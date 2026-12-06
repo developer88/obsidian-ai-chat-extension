@@ -23,10 +23,12 @@
   "license": "MIT",
   "devDependencies": {
     "@esbuild/linux-x64": "^0.28.2",
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^20.14.9",
     "esbuild": "0.28.1",
     "eslint": "^9.39.5",
     "eslint-plugin-obsidianmd": "^0.4.2",
+    "jsdom": "^29.1.1",
     "obsidian": "latest",
     "playwright": "^1.65.1",
     "tslib": "2.6.3",

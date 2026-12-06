@@ -163,19 +163,32 @@ export class AgyCliService {
 	}
 
 	public abort(): void {
-		if (this.activeProcess && !this.activeProcess.killed) {
+		const proc = this.activeProcess;
+		this.activeProcess = null;
+		if (proc && !proc.killed) {
 			try {
-				this.activeProcess.kill('SIGINT');
-				window.setTimeout(() => {
-					if (this.activeProcess && !this.activeProcess.killed) {
-						this.activeProcess.kill('SIGTERM');
+				proc.kill('SIGINT');
+				const timer = setTimeout(() => {
+					if (proc.exitCode == null && proc.signalCode == null) {
+						try {
+							proc.kill('SIGTERM');
+						} catch {
+							// Process may have already exited
+						}
 					}
 				}, 400);
+				if (typeof timer.unref === 'function') {
+					timer.unref();
+				}
+				if (typeof proc.once === 'function') {
+					const clear = () => clearTimeout(timer);
+					proc.once('close', clear);
+					proc.once('exit', clear);
+				}
 			} catch (e) {
 				console.error('[Sidecar AI] Error killing process:', e);
 			}
 		}
-		this.activeProcess = null;
 	}
 
 	public resetSession(): void {
@@ -1352,7 +1365,7 @@ export class AgyCliService {
 		return args;
 	}
 
-	public async sendPrompt(
+	public sendPrompt(
 		prompt: string,
 		callbacks: CliStreamCallbacks,
 		options?: SendPromptOptions
@@ -1373,202 +1386,231 @@ export class AgyCliService {
 		let errorOutput = '';
 		let codexJsonBuffer = '';
 
-		try {
-			const child = this.spawner(command, args, {
-				cwd: config.useWsl ? undefined : vaultPath,
-				env: AgyCliService.getSpawnEnvironment(),
-				shell: false,
-				stdio: ['pipe', 'pipe', 'pipe']
-			});
-
-			this.activeProcess = child;
-			if (child.stdin) {
-				child.stdin.on('error', () => {});
-				if (providerId === 'pi' || providerId === 'codex' || providerId === 'claude') {
-					child.stdin.write(prompt, 'utf8');
-					child.stdin.end();
-				} else {
-					child.stdin.end();
+		return new Promise<void>((resolve, reject) => {
+			let settled = false;
+			const resolveOnce = () => {
+				if (!settled) {
+					settled = true;
+					resolve();
 				}
-			}
+			};
+			const rejectOnce = (err: Error) => {
+				if (!settled) {
+					settled = true;
+					reject(err);
+				}
+			};
 
-			child.stdout?.on('data', (data: Buffer) => {
-				const chunk = data.toString();
+			try {
+				const child = this.spawner(command, args, {
+					cwd: config.useWsl ? undefined : vaultPath,
+					env: AgyCliService.getSpawnEnvironment(),
+					shell: false,
+					stdio: ['pipe', 'pipe', 'pipe']
+				});
 
-				if (providerId === 'codex') {
-					codexJsonBuffer += chunk;
-					const lines = codexJsonBuffer.split('\n');
-					codexJsonBuffer = lines.pop() || '';
+				this.activeProcess = child;
+				if (child.stdin) {
+					child.stdin.on('error', () => {});
+					if (providerId === 'pi' || providerId === 'codex' || providerId === 'claude') {
+						child.stdin.write(prompt, 'utf8');
+						child.stdin.end();
+					} else {
+						child.stdin.end();
+					}
+				}
 
-					for (const line of lines) {
-						const trimmed = line.trim();
-						if (!trimmed) continue;
+				child.stdout?.on('data', (data: Buffer) => {
+					const chunk = data.toString();
+
+					if (providerId === 'codex') {
+						codexJsonBuffer += chunk;
+						const lines = codexJsonBuffer.split('\n');
+						codexJsonBuffer = lines.pop() || '';
+
+						for (const line of lines) {
+							const trimmed = line.trim();
+							if (!trimmed) continue;
+							if (trimmed.startsWith('{')) {
+								try {
+									const event = JSON.parse(trimmed) as {
+										type?: string;
+										thread_id?: string;
+										item?: { type?: string; text?: string };
+										delta?: { text?: string };
+									};
+									if (event.type === 'thread.started' && event.thread_id) {
+										this.setConversationId(event.thread_id);
+										callbacks.onConversationId?.(event.thread_id);
+									} else if (event.type === 'item.completed') {
+										if (event.item?.type === 'agent_message' && event.item?.text) {
+											const text = event.item.text;
+											const tokenChunk = fullResponse && !fullResponse.endsWith('\n\n') ? `\n\n${text}` : text;
+											fullResponse += tokenChunk;
+											callbacks.onToken?.(tokenChunk);
+										}
+									} else if (event.type === 'item.delta') {
+										const deltaText = event.delta?.text || event.item?.text || '';
+										if (deltaText) {
+											fullResponse += deltaText;
+											callbacks.onToken?.(deltaText);
+										}
+									}
+								} catch {
+									fullResponse += trimmed + '\n';
+									callbacks.onToken?.(trimmed + '\n');
+								}
+							} else {
+								fullResponse += trimmed + '\n';
+								callbacks.onToken?.(trimmed + '\n');
+							}
+						}
+					} else {
+						fullResponse += chunk;
+
+						const match = chunk.match(/conversation[:\s]+([a-zA-Z0-9_-]{8,})/i) ||
+							chunk.match(/session[:\s]+([a-zA-Z0-9_-]{8,})/i) ||
+							chunk.match(/resume[:\s]+([a-zA-Z0-9_-]{8,})/i) ||
+							chunk.match(/"session_id"\s*:\s*"([a-zA-Z0-9_-]+)"/i);
+						if (match && match[1]) {
+							this.setConversationId(match[1]);
+							callbacks.onConversationId?.(match[1]);
+						}
+
+						callbacks.onToken?.(chunk);
+					}
+				});
+
+				child.stderr?.on('data', (data: Buffer) => {
+					const chunk = data.toString();
+					errorOutput += chunk;
+				});
+
+				child.on('error', (err: Error) => {
+					if (this.activeProcess === child) {
+						this.activeProcess = null;
+					}
+					const msg = `Failed to spawn "${command}": ${err.message}. Ensure "${config.cliCommand}" is installed and on your PATH.`;
+					callbacks.onError?.(msg);
+					rejectOnce(err);
+				});
+
+				child.on('close', (code: number | null, signal: string | null) => {
+					if (this.activeProcess === child) {
+						this.activeProcess = null;
+					}
+					if (settled) {
+						return;
+					}
+
+					if (providerId === 'codex' && codexJsonBuffer.trim()) {
+						const trimmed = codexJsonBuffer.trim();
 						if (trimmed.startsWith('{')) {
 							try {
 								const event = JSON.parse(trimmed) as {
 									type?: string;
 									thread_id?: string;
 									item?: { type?: string; text?: string };
-									delta?: { text?: string };
 								};
 								if (event.type === 'thread.started' && event.thread_id) {
 									this.setConversationId(event.thread_id);
 									callbacks.onConversationId?.(event.thread_id);
-								} else if (event.type === 'item.completed') {
-									if (event.item?.type === 'agent_message' && event.item?.text) {
-										const text = event.item.text;
-										const tokenChunk = fullResponse && !fullResponse.endsWith('\n\n') ? `\n\n${text}` : text;
-										fullResponse += tokenChunk;
-										callbacks.onToken?.(tokenChunk);
-									}
-								} else if (event.type === 'item.delta') {
-									const deltaText = event.delta?.text || event.item?.text || '';
-									if (deltaText) {
-										fullResponse += deltaText;
-										callbacks.onToken?.(deltaText);
-									}
+								} else if (event.item?.type === 'agent_message' && event.item?.text) {
+									const text = event.item.text;
+									const tokenChunk = fullResponse && !fullResponse.endsWith('\n\n') ? `\n\n${text}` : text;
+									fullResponse += tokenChunk;
+									callbacks.onToken?.(tokenChunk);
 								}
 							} catch {
-								fullResponse += trimmed + '\n';
-								callbacks.onToken?.(trimmed + '\n');
+								fullResponse += trimmed;
+								callbacks.onToken?.(trimmed);
 							}
 						} else {
-							fullResponse += trimmed + '\n';
-							callbacks.onToken?.(trimmed + '\n');
-						}
-					}
-				} else {
-					fullResponse += chunk;
-
-					const match = chunk.match(/conversation[:\s]+([a-zA-Z0-9_-]{8,})/i) ||
-						chunk.match(/session[:\s]+([a-zA-Z0-9_-]{8,})/i) ||
-						chunk.match(/resume[:\s]+([a-zA-Z0-9_-]{8,})/i) ||
-						chunk.match(/"session_id"\s*:\s*"([a-zA-Z0-9_-]+)"/i);
-					if (match && match[1]) {
-						this.setConversationId(match[1]);
-						callbacks.onConversationId?.(match[1]);
-					}
-
-					callbacks.onToken?.(chunk);
-				}
-			});
-
-			child.stderr?.on('data', (data: Buffer) => {
-				const chunk = data.toString();
-				errorOutput += chunk;
-			});
-
-			child.on('error', (err: Error) => {
-				this.activeProcess = null;
-				const msg = `Failed to spawn "${command}": ${err.message}. Ensure "${config.cliCommand}" is installed and on your PATH.`;
-				callbacks.onError?.(msg);
-			});
-
-			child.on('close', (code: number | null, signal: string | null) => {
-				this.activeProcess = null;
-
-				if (providerId === 'codex' && codexJsonBuffer.trim()) {
-					const trimmed = codexJsonBuffer.trim();
-					if (trimmed.startsWith('{')) {
-						try {
-							const event = JSON.parse(trimmed) as {
-								type?: string;
-								thread_id?: string;
-								item?: { type?: string; text?: string };
-							};
-							if (event.type === 'thread.started' && event.thread_id) {
-								this.setConversationId(event.thread_id);
-								callbacks.onConversationId?.(event.thread_id);
-							} else if (event.item?.type === 'agent_message' && event.item?.text) {
-								const text = event.item.text;
-								const tokenChunk = fullResponse && !fullResponse.endsWith('\n\n') ? `\n\n${text}` : text;
-								fullResponse += tokenChunk;
-								callbacks.onToken?.(tokenChunk);
-							}
-						} catch {
 							fullResponse += trimmed;
 							callbacks.onToken?.(trimmed);
 						}
-					} else {
-						fullResponse += trimmed;
-						callbacks.onToken?.(trimmed);
 					}
-				}
 
-				if (signal === 'SIGINT' || signal === 'SIGTERM') {
-					callbacks.onComplete?.(fullResponse + '\n\n*(Generation stopped)*', this.getConversationId() || undefined);
-					return;
-				}
+					if (signal === 'SIGINT' || signal === 'SIGTERM') {
+						callbacks.onComplete?.(fullResponse + '\n\n*(Generation stopped)*', this.getConversationId() || undefined);
+						resolveOnce();
+						return;
+					}
 
-				if (code === 0) {
-					callbacks.onComplete?.(fullResponse, this.getConversationId() || undefined);
-				} else {
-					let finalError = errorOutput
-						.replace(/Reading additional input from stdin\.\.\./g, '')
-						.trim();
-					if (!finalError && fullResponse.trim()) {
+					if (code === 0) {
 						callbacks.onComplete?.(fullResponse, this.getConversationId() || undefined);
-						return;
-					}
-					if (!finalError) {
-						finalError = `Process exited with code ${code}`;
-					}
+						resolveOnce();
+					} else {
+						let finalError = errorOutput
+							.replace(/Reading additional input from stdin\.\.\./g, '')
+							.trim();
+						if (!finalError && fullResponse.trim()) {
+							callbacks.onComplete?.(fullResponse, this.getConversationId() || undefined);
+							resolveOnce();
+							return;
+						}
+						if (!finalError) {
+							finalError = `Process exited with code ${code}`;
+						}
 
-					const errorCheck = (finalError + ' ' + fullResponse).toLowerCase();
-					if (providerId === 'claude' && errorCheck.includes('not logged in')) {
-						finalError = 'Claude Code CLI is not signed in. Run "claude auth login" in your terminal to authenticate.';
-					} else if (
-						providerId === 'codex' &&
-						(errorCheck.includes('not logged in') ||
-						 errorCheck.includes('not authenticated') ||
-						 errorCheck.includes('logged out') ||
-						 errorCheck.includes('login required') ||
-						 (errorCheck.includes('unauthorized') && !errorCheck.includes('allow-all')))
-					) {
-						finalError = 'OpenAI Codex CLI is not signed in. Run "codex login" in your terminal to sign in.';
-					} else if (
-						providerId === 'copilot' &&
-						(errorCheck.includes('not authenticated') ||
-						 errorCheck.includes('not logged in') ||
-						 errorCheck.includes('authentication failed') ||
-						 errorCheck.includes('oauth token required') ||
-						 errorCheck.includes('unauthorized'))
-					) {
-						finalError = 'GitHub Copilot CLI is not signed in. Run "copilot login" in your terminal to authenticate.';
-					} else if (
-						providerId === 'antigravity' &&
-						(errorCheck.includes('not authenticated') ||
-						 errorCheck.includes('please sign in') ||
-						 errorCheck.includes('authentication failed') ||
-						 errorCheck.includes('oauth_creds') ||
-						 errorCheck.includes('401 unauthorized'))
-					) {
-						finalError = 'Google Antigravity CLI is not signed in. Run "agy" in your terminal to authenticate.';
-					}
+						const errorCheck = (finalError + ' ' + fullResponse).toLowerCase();
+						if (providerId === 'claude' && errorCheck.includes('not logged in')) {
+							finalError = 'Claude Code CLI is not signed in. Run "claude auth login" in your terminal to authenticate.';
+						} else if (
+							providerId === 'codex' &&
+							(errorCheck.includes('not logged in') ||
+							 errorCheck.includes('not authenticated') ||
+							 errorCheck.includes('logged out') ||
+							 errorCheck.includes('login required') ||
+							 (errorCheck.includes('unauthorized') && !errorCheck.includes('allow-all')))
+						) {
+							finalError = 'OpenAI Codex CLI is not signed in. Run "codex login" in your terminal to sign in.';
+						} else if (
+							providerId === 'copilot' &&
+							(errorCheck.includes('not authenticated') ||
+							 errorCheck.includes('not logged in') ||
+							 errorCheck.includes('authentication failed') ||
+							 errorCheck.includes('oauth token required') ||
+							 errorCheck.includes('unauthorized'))
+						) {
+							finalError = 'GitHub Copilot CLI is not signed in. Run "copilot login" in your terminal to authenticate.';
+						} else if (
+							providerId === 'antigravity' &&
+							(errorCheck.includes('not authenticated') ||
+							 errorCheck.includes('please sign in') ||
+							 errorCheck.includes('authentication failed') ||
+							 errorCheck.includes('oauth_creds') ||
+							 errorCheck.includes('401 unauthorized'))
+						) {
+							finalError = 'Google Antigravity CLI is not signed in. Run "agy" in your terminal to authenticate.';
+						}
 
-					// Automatic fallback for Copilot if a specific model flag is not available in user's plan
-					if (
-						providerId === 'copilot' &&
-						config.selectedModel &&
-						config.selectedModel !== 'auto' &&
-						(finalError.includes('from --model flag is not available') || fullResponse.includes('from --model flag is not available'))
-					) {
-						const unavailableModel = config.selectedModel;
-						console.warn(`[Sidecar AI] Model "${unavailableModel}" is not available in Copilot plan. Retrying with Copilot Fusion (Auto).`);
-						config.selectedModel = 'auto';
-						void this.saveSettings(this.getSettings());
-						callbacks.onToken?.(`*(Model "${unavailableModel}" is not available on your Copilot plan (Free tier only includes Copilot Fusion). Automatically switched to Copilot Fusion (Auto)...)*\n\n`);
-						void this.sendPrompt(prompt, callbacks, options);
-						return;
-					}
+						// Automatic fallback for Copilot if a specific model flag is not available in user's plan
+						if (
+							providerId === 'copilot' &&
+							config.selectedModel &&
+							config.selectedModel !== 'auto' &&
+							(finalError.includes('from --model flag is not available') || fullResponse.includes('from --model flag is not available'))
+						) {
+							const unavailableModel = config.selectedModel;
+							console.warn(`[Sidecar AI] Model "${unavailableModel}" is not available in Copilot plan. Retrying with Copilot Fusion (Auto).`);
+							config.selectedModel = 'auto';
+							void this.saveSettings(this.getSettings());
+							callbacks.onToken?.(`*(Model "${unavailableModel}" is not available on your Copilot plan (Free tier only includes Copilot Fusion). Automatically switched to Copilot Fusion (Auto)...)*\n\n`);
+							this.sendPrompt(prompt, callbacks, options).then(resolveOnce, rejectOnce);
+							return;
+						}
 
-					callbacks.onError?.(finalError);
-				}
-			});
-		} catch (err: unknown) {
-			this.activeProcess = null;
-			const msg = err instanceof Error ? err.message : String(err);
-			callbacks.onError?.(`Spawn exception: ${msg}`);
-		}
+						callbacks.onError?.(finalError);
+						resolveOnce();
+					}
+				});
+			} catch (err: unknown) {
+				this.activeProcess = null;
+				const errorObj = err instanceof Error ? err : new Error(String(err));
+				callbacks.onError?.(`Spawn exception: ${errorObj.message}`);
+				rejectOnce(errorObj);
+			}
+		});
 	}
 }

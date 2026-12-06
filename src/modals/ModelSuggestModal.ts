@@ -162,7 +162,7 @@ export class ProcessExecutionNoticeModal extends Modal {
 		contentEl.empty();
 		contentEl.addClass('agy-security-modal');
 
-		contentEl.createEl('h3', { text: 'Sidecar AI: Local CLI Execution' });
+		contentEl.createEl('h3', { text: 'Sidecar AI: Local CLI execution' });
 
 		contentEl.createEl('p', {
 			text: 'Sidecar AI connects Obsidian directly to your locally installed AI CLI tools (Google Antigravity, GitHub Copilot, Pi Coding Agent, Claude Code, or OpenAI Codex) via child_process.spawn without remote API keys.'
