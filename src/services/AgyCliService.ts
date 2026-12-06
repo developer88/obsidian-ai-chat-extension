@@ -24,8 +24,7 @@ import {
 	DANGEROUS_UNQUOTED_ARG_CHARS_REGEX,
 	escapeCmdExeArg,
 	parseAndValidateCliArgs,
-	sanitizeWslDistro,
-	tokenizeCliArgs
+	sanitizeWslDistro
 } from '../utils/cliArgs';
 
 export interface HistoryTurn {
@@ -232,31 +231,6 @@ export class AgyCliService {
 		return trimmed;
 	}
 
-	public static buildCustomCliArgs(template: string | undefined, prompt: string): string[] {
-		const rawTemplate = template?.trim() || 'tell {prompt}';
-		const parts = tokenizeCliArgs(rawTemplate);
-		const args: string[] = [];
-		let substituted = false;
-
-		for (const part of parts) {
-			if (part === '{prompt}') {
-				args.push(prompt);
-				substituted = true;
-			} else if (part.includes('{prompt}')) {
-				args.push(part.replace('{prompt}', prompt));
-				substituted = true;
-			} else {
-				args.push(part);
-			}
-		}
-
-		if (!substituted) {
-			args.push(prompt);
-		}
-
-		return args;
-	}
-
 	public static getSpawnEnvironment(): NodeJS.ProcessEnv {
 		// Preserve inherited process environment for spawned CLI processes,
 		// with minimal operational overrides (PAGER=cat, CI=1).
@@ -391,7 +365,6 @@ export class AgyCliService {
 			if (
 				targetProvider === 'pi' ||
 				targetProvider === 'codex' ||
-				targetProvider === 'custom' ||
 				rawCmd.toLowerCase() === 'pi' ||
 				rawCmd.toLowerCase() === 'codex' ||
 				resolvedCmd.toLowerCase().endsWith('.cmd') ||
@@ -455,7 +428,7 @@ export class AgyCliService {
 		if (targetProvider === 'pi') {
 			return ['--list-models'];
 		}
-		if (targetProvider === 'claude' || targetProvider === 'codex' || targetProvider === 'custom') {
+		if (targetProvider === 'claude' || targetProvider === 'codex') {
 			return [];
 		}
 		return ['models'];
@@ -465,10 +438,6 @@ export class AgyCliService {
 		const settings = this.getSettings();
 		const targetProvider = providerId || settings.activeProvider || 'antigravity';
 		const config = (settings.providers && settings.providers[targetProvider]) || DEFAULT_PROVIDER_CONFIGS[targetProvider];
-
-		if (targetProvider === 'custom') {
-			return { loggedIn: true };
-		}
 
 		if (targetProvider === 'claude') {
 			try {
@@ -646,13 +615,6 @@ export class AgyCliService {
 		const targetProvider = providerId || settings.activeProvider || 'antigravity';
 		const config = (settings.providers && settings.providers[targetProvider]) || DEFAULT_PROVIDER_CONFIGS[targetProvider];
 
-		if (targetProvider === 'custom') {
-			return {
-				success: true,
-				models: [],
-				isFallback: false
-			};
-		}
 		if (targetProvider === 'claude') {
 			const auth = await this.checkAuthStatus('claude');
 			if (settings.providers?.[targetProvider]) {
@@ -1254,9 +1216,7 @@ export class AgyCliService {
 	): string[] {
 		const args: string[] = [];
 
-		if (providerId === 'custom') {
-			args.push(...AgyCliService.buildCustomCliArgs(config.promptTemplate, prompt));
-		} else if (providerId === 'pi') {
+		if (providerId === 'pi') {
 			// Pi Coding Agent uses -p (print/non-interactive mode) and reads the prompt from stdin.
 			// Passing prompt via stdin avoids Windows cmd.exe argument newline truncation and the 8191-char limit.
 			args.push('-p');
