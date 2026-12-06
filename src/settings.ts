@@ -194,7 +194,8 @@ export class AntigravitySettingTab extends PluginSettingTab {
 									try {
 										const res = await this.plugin.cliService.fetchAvailableModels(provId);
 										if (res.success) {
-											new Notice(`Loaded ${res.models.length} models for ${provName}.`);
+											const suffix = res.isFallback && res.error ? ` (${res.error})` : '';
+											new Notice(`Loaded ${res.models.length} models for ${provName}${suffix}.`);
 											modelCountEl.setText(`${res.models.length} model${res.models.length === 1 ? '' : 's'}`);
 										} else {
 											const detail = res.error ? `: ${res.error}` : '';
