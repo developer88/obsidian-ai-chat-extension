@@ -21,14 +21,15 @@ import {
 	isDictationEnabled,
 	resolveDictationMode
 } from '../services/DictationService';
-import { ProcessExecutionNoticeModal } from '../modals/ModelSuggestModal';
+import { ProcessExecutionNoticeModal, ExternalFileExecutionModal } from '../modals/ModelSuggestModal';
 import {
 	isFileUrl,
 	parseFileUrl,
 	linkifyFileUrls,
 	openFileUrl,
 	revealFileInFolder,
-	decorateFileLinks
+	decorateFileLinks,
+	ExternalFileExecutionDecision
 } from '../utils/FileLinkHelper';
 
 export const ANTIGRAVITY_CHAT_VIEW_TYPE = 'antigravity-chat-view';
@@ -361,7 +362,8 @@ export class AntigravityChatView extends ItemView {
 				activeFilePath: this.currentActiveContext?.fullPath,
 				contextPath: this.resolveContextTarget()?.fullPath,
 				openInNewLeaf,
-				notify: (msg) => new Notice(msg)
+				notify: (msg) => new Notice(msg),
+				confirmExternalExecution: (targetPath) => this.confirmExternalFileExecution(targetPath)
 			});
 		};
 
@@ -1156,6 +1158,12 @@ export class AntigravityChatView extends ItemView {
 		});
 	}
 
+	private confirmExternalFileExecution(targetPath: string): Promise<ExternalFileExecutionDecision> {
+		return new Promise((resolve) => {
+			new ExternalFileExecutionModal(this.app, targetPath, resolve).open();
+		});
+	}
+
 	private setupMessagesContextMenu(): void {
 		this.messagesContainerEl.addEventListener('contextmenu', (e: MouseEvent) => {
 			const target = e.target as HTMLElement | null;
@@ -1174,7 +1182,8 @@ export class AntigravityChatView extends ItemView {
 									activeFilePath: this.currentActiveContext?.fullPath,
 									contextPath: this.resolveContextTarget()?.fullPath,
 									openInNewLeaf: false,
-									notify: (msg) => new Notice(msg)
+									notify: (msg) => new Notice(msg),
+									confirmExternalExecution: (targetPath) => this.confirmExternalFileExecution(targetPath)
 								});
 							});
 					});
@@ -1186,7 +1195,8 @@ export class AntigravityChatView extends ItemView {
 									activeFilePath: this.currentActiveContext?.fullPath,
 									contextPath: this.resolveContextTarget()?.fullPath,
 									openInNewLeaf: true,
-									notify: (msg) => new Notice(msg)
+									notify: (msg) => new Notice(msg),
+									confirmExternalExecution: (targetPath) => this.confirmExternalFileExecution(targetPath)
 								});
 							});
 					});

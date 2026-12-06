@@ -14,11 +14,44 @@ export interface ParseFileUrlOptions {
 	isWindows?: boolean;
 }
 
+export type ExternalFileExecutionDecision = 'open' | 'reveal' | 'cancel';
+
+export type ConfirmExternalExecutionFn = (targetPath: string) => Promise<ExternalFileExecutionDecision>;
+
 export interface OpenFileOptions {
 	activeFilePath?: string;
 	contextPath?: string;
 	openInNewLeaf?: boolean;
 	notify?: (message: string) => void;
+	confirmExternalExecution?: ConfirmExternalExecutionFn;
+}
+
+const EXECUTABLE_OR_SCRIPT_EXTENSIONS = new Set([
+	'.exe', '.bat', '.cmd', '.com', '.msi', '.msp', '.msix',
+	'.ps1', '.psm1', '.psd1',
+	'.vbs', '.vbe', '.js', '.mjs', '.cjs', '.jse', '.wsf', '.wsh', '.hta',
+	'.scr', '.pif', '.lnk', '.url', '.reg',
+	'.sh', '.bash', '.zsh', '.fish', '.ksh', '.csh',
+	'.py', '.pyc', '.rb', '.pl', '.php',
+	'.app', '.command', '.dmg', '.pkg', '.deb', '.rpm', '.appimage', '.run', '.bin',
+	'.jar', '.dll', '.so', '.dylib'
+]);
+
+/**
+ * Checks whether a file path has an executable, script, shortcut, or installer extension.
+ */
+export function isExecutableOrScriptPath(targetPath: string): boolean {
+	if (!targetPath || typeof targetPath !== 'string') {
+		return false;
+	}
+	const trimmed = targetPath.trim().replace(/[/\\]+$/, '');
+	const baseName = trimmed.split(/[/\\]/).pop() || '';
+	const dotIdx = baseName.lastIndexOf('.');
+	if (dotIdx <= 0) {
+		return false;
+	}
+	const ext = baseName.slice(dotIdx).toLowerCase();
+	return EXECUTABLE_OR_SCRIPT_EXTENSIONS.has(ext);
 }
 
 /**
@@ -282,12 +315,47 @@ function getElectronShell(): ElectronShell | null {
 
 /**
  * Opens an external file path using the desktop system's default application.
+ * Executable and script extensions require explicit confirmation or fall back to revealing in folder.
  */
 export async function openSystemPath(
 	app: App,
 	targetPath: string,
-	options?: { line?: number; notify?: (message: string) => void }
+	options?: {
+		line?: number;
+		notify?: (message: string) => void;
+		confirmExternalExecution?: ConfirmExternalExecutionFn;
+	}
 ): Promise<boolean> {
+	const baseName = targetPath.split(/[/\\]/).pop() || targetPath;
+
+	if (isExecutableOrScriptPath(targetPath)) {
+		if (options?.confirmExternalExecution) {
+			const decision = await options.confirmExternalExecution(targetPath);
+			if (decision === 'cancel') {
+				return false;
+			}
+			if (decision === 'reveal') {
+				const revealed = await revealFileInFolder(targetPath);
+				if (revealed) {
+					options?.notify?.(`Revealed ${baseName} in folder`);
+				} else {
+					options?.notify?.(`Could not reveal file: ${targetPath}`);
+				}
+				return revealed;
+			}
+			// decision === 'open' -> proceed below
+		} else {
+			// Safe default when no confirmation prompt handler is provided: reveal in folder instead of launching
+			const revealed = await revealFileInFolder(targetPath);
+			if (revealed) {
+				options?.notify?.(`Revealed ${baseName} in folder (executable/script blocked from direct launch)`);
+			} else {
+				options?.notify?.(`Blocked launching executable/script: ${baseName}`);
+			}
+			return revealed;
+		}
+	}
+
 	let opened = false;
 
 	// 1. Electron shell.openPath
@@ -317,7 +385,6 @@ export async function openSystemPath(
 	}
 
 	if (opened) {
-		const baseName = targetPath.split(/[/\\/]/).pop() || targetPath;
 		const lineMsg = options?.line ? ` (line ${options.line})` : '';
 		options?.notify?.(`Opened ${baseName}${lineMsg}`);
 		return true;
@@ -426,7 +493,11 @@ export async function openFileUrl(
 		targetPath = targetPath.replace(/\//g, '\\');
 	}
 
-	return await openSystemPath(app, targetPath, { line: parsed.line, notify: options?.notify });
+	return await openSystemPath(app, targetPath, {
+		line: parsed.line,
+		notify: options?.notify,
+		confirmExternalExecution: options?.confirmExternalExecution
+	});
 }
 
 /**

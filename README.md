@@ -95,7 +95,7 @@ Each provider card (`Google Antigravity`, `GitHub Copilot`, `Pi Coding Agent`, `
 | **Enable provider** | `false` *(off by default)* | Activate this provider for chat sessions and model selection. |
 | **CLI command or path** | `agy` / `copilot` / `pi` / `claude` / `codex` | Executable command name or absolute path for the CLI. |
 | **Run in WSL** | `false` | *(Windows only)* Enable if the CLI is installed inside Ubuntu/WSL. |
-| **Extra CLI flags** | *(empty / recommended defaults)* | Custom arguments passed on each invocation (e.g. `--thinking high`, `--allow-all-tools`, `--dangerously-skip-permissions`). |
+| **Extra CLI flags** | *(empty / recommended defaults)* | Custom arguments passed on each invocation (e.g. `--thinking high`, `--verbose`). |
 | **Discovered models** | *(Dynamic)* | View discovered models and click **Retrieve from CLI** to query the CLI on demand. |
 
 > **Smart Model Discovery Cache & Auto-Refresh**:
@@ -112,7 +112,7 @@ Each provider card (`Google Antigravity`, `GitHub Copilot`, `Pi Coding Agent`, `
 | **Context scope** | `Single file` | Choose whether to attach a single file or a whole folder. |
 | **Context path** | *(empty)* | Vault path to the context file or folder. Defaults to active note or folder if blank. |
 | **Auto-scroll chat** | `true` | Automatically scrolls the chat container as responses stream in. |
-| **Local process execution permission** | `false` | Acknowledge that Sidecar AI spawns local CLI processes without API keys. |
+| **Local process execution permission** | `false` | Allow Sidecar AI to spawn local CLI processes without API keys and pass non-interactive auto-approval flags (`--dangerously-skip-permissions` / `--allow-all-tools`) for supported CLIs. |
 
 ---
 
@@ -125,6 +125,9 @@ Sidecar AI is designed with a privacy-first, zero-telemetry architecture complyi
   - **No Shell Interpreter (`shell: false`)**: All process executions enforce `shell: false` to eliminate command injection vectors. Arguments are passed as structured arrays directly to the target executable.
   - **Input Sanitization**: User commands and paths are verified and sanitized against shell metacharacters (`;&|`$<>` etc.).
   - **User-Managed Binaries**: Spawns local CLI processes solely to communicate with your user-installed and authenticated AI CLI tools (`agy`, `copilot`, `pi`, `claude`, `codex`). No remote binaries or external scripts are downloaded or executed.
+  - **Explicit Permission Consent**: Non-interactive tool/file/shell auto-approval flags (`--dangerously-skip-permissions` for Antigravity and Claude Code, `--allow-all-tools` for GitHub Copilot) are only passed after you explicitly accept the **Local process execution permission** prompt (or toggle it on in Settings).
+- **External `file://` Link Safety**:
+  - Links pointing inside your vault open directly in Obsidian. Links to external executables or scripts (e.g., `.exe`, `.bat`, `.cmd`, `.ps1`, `.sh`) require explicit confirmation before launching and default to revealing the file in your system file manager.
 - **Filesystem Access**:
   - **Vault Files (`app.vault`)**: All note attachments and active context paths are verified and handled via Obsidian's native `app.vault` and `DataAdapter` APIs.
   - **External Configuration Checks**: Direct filesystem access is strictly **read-only** (`existsSync`, `readFileSync`) and scoped exclusively to detecting local CLI tool installations (e.g. `~/.pi/agent/bin/pi.cmd`) and reading user configuration files (e.g. `~/.codex/config.toml`). The plugin **never writes** to the filesystem outside of the vault.
