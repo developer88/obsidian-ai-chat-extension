@@ -242,6 +242,7 @@ export interface AiChatPluginSettings {
 	autoAttachActiveNote: boolean;
 	autoIncludeSelection: boolean;
 	autoScrollChat: boolean;
+	chatHistory?: ChatMessage[];
 	showStatusBarItem?: boolean;
 	hasAcceptedProcessExecutionDisclaimer?: boolean;
 	enableContextAttachment: boolean;

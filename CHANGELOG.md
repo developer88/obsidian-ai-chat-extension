@@ -5,6 +5,11 @@ All notable changes to the **Sidecar AI** Obsidian plugin will be documented in 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.3.0] - 2026-12-18
+
+### Added
+- **Persistent Chat History**: Chat messages are now automatically saved across Obsidian restarts and view reloads until you click **New session** (`restartSession()`).
+
 ## [4.2.1] - 2026-12-06
 
 ### Fixed

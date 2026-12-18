@@ -113,6 +113,7 @@ export class AntigravityChatView extends ItemView {
 			})
 		);
 
+		this.restoreChatHistory();
 		this.updateActiveDocumentContext();
 		this.updateModelSelectionFromSettings();
 	}
@@ -622,6 +623,7 @@ export class AntigravityChatView extends ItemView {
 		this.includeContext = this.getSettings().autoAttachContext ?? true;
 		this.messageRenderer.renderEmptyState(this.messagesContainerEl);
 		this.renderContextPill();
+		this.persistChatHistory();
 	}
 
 	private async handleSend(): Promise<void> {
@@ -792,6 +794,7 @@ export class AntigravityChatView extends ItemView {
 					this.messageRenderer.updateAssistantMessageContent(assistantMsgEl, assistantMsg.content, true);
 					this.setSendButtonState(false);
 					this.scrollToBottom();
+					this.persistChatHistory();
 				},
 				onError: (errorMsg: string) => {
 					this.isStreaming = false;
@@ -802,6 +805,7 @@ export class AntigravityChatView extends ItemView {
 					this.messageRenderer.updateAssistantMessageContent(assistantMsgEl, assistantMsg.content, true);
 					this.setSendButtonState(false);
 					this.scrollToBottom();
+					this.persistChatHistory();
 				}
 			}, { attachedFiles });
 		} catch {
@@ -858,7 +862,55 @@ export class AntigravityChatView extends ItemView {
 
 		const msgRow = this.messageRenderer.appendMessageRow(this.messagesContainerEl, msg);
 		this.scrollToBottom();
+		if (!msg.isStreaming) {
+			this.persistChatHistory();
+		}
 		return msgRow;
+	}
+
+	public syncChatHistoryToSettings(): void {
+		const settings = this.getSettings();
+		const persistedMessages = this.messages
+			.filter(m => !m.isStreaming && (m.role !== 'assistant' || m.content.trim().length > 0))
+			.map(m => ({ ...m, isStreaming: false }));
+		if (persistedMessages.length > 0) {
+			settings.chatHistory = persistedMessages;
+		} else {
+			delete settings.chatHistory;
+		}
+	}
+
+	private persistChatHistory(): void {
+		const settings = this.getSettings();
+		this.syncChatHistoryToSettings();
+		void this.saveSettings(settings);
+	}
+
+	private restoreChatHistory(): void {
+		const settings = this.getSettings();
+		const saved = settings.chatHistory;
+		if (!Array.isArray(saved) || saved.length === 0) {
+			this.messages = [];
+			return;
+		}
+
+		const restored = saved
+			.filter(m => m && typeof m.content === 'string' && (m.role === 'user' || m.role === 'assistant' || m.role === 'error' || m.role === 'system'))
+			.map(m => ({ ...m, isStreaming: false }));
+
+		if (restored.length === 0) {
+			this.messages = [];
+			return;
+		}
+
+		this.messagesContainerEl.empty();
+		this.messages = restored;
+		this.contextSentInSession = restored.some(m => Boolean(m.attachedContextPath));
+		for (const msg of this.messages) {
+			this.messageRenderer.appendMessageRow(this.messagesContainerEl, msg);
+		}
+		this.renderContextPill();
+		this.scrollToBottom();
 	}
 
 	public insertTextIntoActiveNote(textToInsert: string): void {

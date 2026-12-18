@@ -417,6 +417,78 @@ describe('AntigravityChatView - Real DOM Integration', () => {
 			await view.onClose();
 		}
 	});
+
+	test('persists chat history across view close/reopen and clears on restartSession', async () => {
+		const { AntigravityChatView } = await import('../src/views/AntigravityChatView');
+		let proc: MockChildProcess | null = null;
+
+		const { rootEl, view, settings, cliService } = await createMountedView({
+			spawner: () => {
+				proc = new MockChildProcess();
+				return proc;
+			}
+		});
+
+		try {
+			const textarea = rootEl.querySelector<HTMLTextAreaElement>('textarea.agy-textarea')!;
+			const sendBtn = rootEl.querySelector<HTMLButtonElement>('button.agy-submit-btn')!;
+
+			textarea.value = 'Remember this question';
+			textarea.dispatchEvent(new ctx.dom.window.Event('input'));
+			sendBtn.click();
+
+			proc!.stdout.emit('data', Buffer.from('Remembered answer'));
+			proc!.emit('close', 0, null);
+			await new Promise((r) => setTimeout(r, 20));
+
+			assert.ok(Array.isArray(settings.chatHistory));
+			assert.equal(settings.chatHistory.length, 2);
+			assert.equal(settings.chatHistory[0].content, 'Remember this question');
+			assert.equal(settings.chatHistory[1].content, 'Remembered answer');
+		} finally {
+			await view.onClose();
+		}
+
+		// Reopen a fresh AntigravityChatView with the same persisted settings
+		const mockApp = {
+			vault: {
+				adapter: { getBasePath: () => '/mock/vault' },
+				getAbstractFileByPath: () => null,
+				read: async () => ''
+			},
+			workspace: {
+				getActiveViewOfType: () => null,
+				getActiveFile: () => null,
+				on: () => ({}),
+				off: () => {}
+			}
+		} as never;
+		const reopenedView = new AntigravityChatView(
+			{ app: mockApp } as never,
+			cliService,
+			() => settings,
+			async (s) => { Object.assign(settings, s); },
+			() => {},
+			() => {}
+		);
+
+		try {
+			await reopenedView.onOpen();
+			const reopenedRoot = reopenedView.containerEl.children[1] as HTMLElement;
+			assert.equal(reopenedRoot.querySelector('.agy-empty-state'), null);
+			const renderedMessages = reopenedRoot.querySelectorAll('.agy-message');
+			assert.equal(renderedMessages.length, 2);
+			assert.ok((reopenedRoot.textContent || '').includes('Remember this question'));
+			assert.ok((reopenedRoot.textContent || '').includes('Remembered answer'));
+
+			// Clicking reset session clears both DOM and persisted chatHistory
+			reopenedView.restartSession();
+			assert.ok(reopenedRoot.querySelector('.agy-empty-state'));
+			assert.equal(settings.chatHistory, undefined);
+		} finally {
+			await reopenedView.onClose();
+		}
+	});
 });
 
 describe('AntigravitySettingTab - Real DOM Integration', () => {
